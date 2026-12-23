@@ -1,0 +1,60 @@
+# Game Review
+
+Paste a chess.com game link and get a full game review, analysed on your own computer. Stockfish 19 (WebAssembly) grades every move from Brilliant to Blunder.
+
+```
+npm install
+npm run dev      # opens the app in your browser
+npm test         # type-check and tests, including real engine runs
+npm run build && npm run preview    # optimised build
+```
+
+Pasting a link starts the review. `http://localhost:5173/?game=<link>` opens a game directly. Lichess game links, PGNs, `.pgn` files and chess.com username search work too. Keys: ←/→ step, ↑/↓ start/end, F flips the board. Move pieces on the board to explore your own lines.
+
+## Engine
+
+| Setting | Network | Depth |
+| --- | --- | --- |
+| Fast | lite | 16 |
+| Standard (default) | full | 16 |
+| Deep | full | 20 |
+
+chess.com says its Game Review runs Stockfish with the full network on its servers. It doesn't publish the depth.
+
+## Website version
+
+Every push to `main` publishes the app to GitHub Pages (`.github/workflows/pages.yml`). Everything still runs in the visitor's browser. The site has no server, so a chess.com link also needs the username of one of the players, once; the game is then found through chess.com's official API.
+
+## How chess.com games are fetched
+
+The local server (`server/chesscom.ts`) forwards game lookups to chess.com, so the app needs `npm run dev` or `npm run preview`; hosting `dist/` alone isn't enough. Username search uses chess.com's documented API. That API can't look up a game by its link, so links use the undocumented address chess.com's own site uses. If chess.com changes it, links stop working but username search and PGNs don't. Games still in progress are refused.
+
+## How moves are graded
+
+Evaluations are turned into winning chances (0–1). A move's grade depends on how much it gives away:
+
+| Grade | Winning chances lost |
+| --- | --- |
+| Best | 0, the engine's first choice |
+| Excellent | up to 0.02 |
+| Good | up to 0.05 |
+| Inaccuracy | up to 0.10 |
+| Mistake | up to 0.20 |
+| Blunder | more than 0.20 |
+
+These bands follow chess.com's published ones. chess.com describes the special grades only in words, so the exact rules here are our own (`src/review/classify.ts`):
+
+- **Brilliant**: a sound piece sacrifice in a position that wasn't already completely winning.
+- **Great**: the only move that keeps the win or the balance, excluding recaptures and free pieces.
+- **Miss**: failing to punish the opponent's mistake or to play a forced mate, without ending up worse.
+- **Book**: the position is in the Lichess openings list. **Forced**: there was only one legal move.
+
+Accuracy and the winning-chances curve use Lichess's public formulas, because chess.com's are not public. Compared with chess.com's own scores on 638 player scores from beginner to master, accuracy averaged 0.3 points lower, differed by 7.6 points on average in either direction and correlated 0.80 (lite network, depth 14).
+
+## Game rating
+
+`src/review/rating.ts` scores a player's moves with a formula fitted on 397 rated chess.com games (792 players rated 100-3200). It uses average loss, loss while the game was still undecided, share of best moves, book moves and time control. On games it hadn't seen it was off by about 400 points (median), and one game pulls every estimate towards the middle. So when the ratings are known, the game rating is the player's own rating plus or minus how the game compares with typical games at that level. chess.com describes its game rating in similar terms, but its formula is not public and the numbers will differ.
+
+## Credits and licence
+
+Stockfish.js and chessground are GPL-3.0, so this project is GPL-3.0-or-later too if you distribute it. Opening names: lichess-org/chess-openings (CC0); refresh with `npm run openings`.

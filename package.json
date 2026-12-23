@@ -1,0 +1,25 @@
+{
+  "name": "chess-game-review",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/copy-engine.mjs && vite --open",
+    "build": "tsc --noEmit && node scripts/copy-engine.mjs && vite build",
+    "preview": "vite preview --open",
+    "test": "tsc --noEmit && vitest run",
+    "openings": "node scripts/build-openings.mjs"
+  },
+  "dependencies": {
+    "@lichess-org/chessground": "^10.5.0",
+    "chess.js": "^1.4.0",
+    "stockfish": "^19.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  },
+  "license": "GPL-3.0-or-later"
+}
