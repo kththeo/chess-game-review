@@ -13,13 +13,15 @@ Pasting a link starts the review. `http://localhost:5173/?game=<link>` opens a g
 
 ## Engine
 
-| Setting | Network | Depth |
-| --- | --- | --- |
-| Fast | lite | 16 |
-| Standard (default) | full | 16 |
-| Deep | full | 20 |
+Choose the engine, depth (12-28) and how many engines run at once on the start screen.
 
-chess.com says its Game Review runs Stockfish with the full network on its servers. It doesn't publish the depth.
+| Engine | Download | Notes |
+| --- | --- | --- |
+| Stockfish 19 (default) | 99 MB | newest, full network |
+| Stockfish 18 | 113 MB | full network; the version chess.com says its Game Review uses |
+| Stockfish 19 Lite | 2 MB | small network, default on phones |
+
+A 45-move game on a 10-core Mac took about 10 seconds at depth 16 (the default), 47 at depth 20 and 160 at depth 24 with Stockfish 19. chess.com doesn't publish its depth.
 
 ## Website version
 

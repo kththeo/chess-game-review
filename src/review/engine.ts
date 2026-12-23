@@ -3,28 +3,26 @@ import type { Line, PosEval } from './types';
 /** A UCI engine: send commands, receive output lines. Lets tests run Stockfish under Node. */
 export interface Transport { send(cmd: string): void; onLine(cb: (line: string) => void): void; onError(cb: (e: Error) => void): void; close(): void }
 
-export type Network = 'full' | 'lite';
+const downloads = new Map<string, Promise<string>>();
 
-const downloads = new Map<Network, Promise<string>>();
-
-/** Downloads the engine once and returns a local URL all workers share (the full network is 99 MB). */
-export function loadNetwork(network: Network): Promise<string> {
-  let url = downloads.get(network);
+/** Downloads the engine once and returns a local URL all workers share (the full networks are around 100 MB). */
+export function loadNetwork(file: string): Promise<string> {
+  let url = downloads.get(file);
   if (!url) {
     url = (async () => {
-      const r = await fetch(`${import.meta.env.BASE_URL}engine/${network}.wasm`);
+      const r = await fetch(`${import.meta.env.BASE_URL}engine/${file}.wasm`);
       if (!r.ok) throw new Error(`Stockfish could not be loaded (${r.status})`);
       return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' }));
     })();
-    url.catch(() => downloads.delete(network));
-    downloads.set(network, url);
+    url.catch(() => downloads.delete(file));
+    downloads.set(file, url);
   }
   return url;
 }
 
-export function browserTransport(network: Network, wasmUrl: string): Transport {
+export function browserTransport(file: string, wasmUrl: string): Transport {
   // The engine script reads the location of its .wasm file from the URL hash.
-  const w = new Worker(`${import.meta.env.BASE_URL}engine/${network}.js#${encodeURIComponent(wasmUrl)}`);
+  const w = new Worker(`${import.meta.env.BASE_URL}engine/${file}.js#${encodeURIComponent(wasmUrl)}`);
   return {
     send: (c) => w.postMessage(c),
     onLine: (cb) => { w.onmessage = (e) => String(e.data).split('\n').forEach(cb); },
@@ -55,7 +53,7 @@ export class EnginePool {
       const w = { t: make(), out: { depth: 0, lines: [] } as PosEval, job: undefined as Queued | undefined };
       this.workers.push(w);
       w.t.onError((e) => this.fail(e));
-      const slow = setTimeout(() => this.fail(new Error('Stockfish did not start. Try the Fast setting.')), 60000);
+      const slow = setTimeout(() => this.fail(new Error('Stockfish did not start. Try fewer engines at once, or Stockfish 19 Lite.')), 60000);
       this.timers.push(slow);
       w.t.onLine((line) => {
         if (line.startsWith('uciok')) clearTimeout(slow);
@@ -108,7 +106,8 @@ export class EnginePool {
       // A fresh hash per position keeps results identical from run to run.
       w.t.send('ucinewgame');
       w.t.send(`position fen ${job.startFen}${job.moves.length ? ` moves ${job.moves.join(' ')}` : ''}`);
-      w.t.send(`go depth ${job.depth} movetime 20000`);
+      // The time limit only matters in rare positions where the search explodes.
+      w.t.send(`go depth ${job.depth} movetime ${job.depth > 20 ? 180000 : 20000}`);
     }
   }
 }

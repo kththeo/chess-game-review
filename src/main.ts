@@ -9,7 +9,7 @@ import { findSaved, savedReviews, saveReview } from './history';
 import { HOSTED, parseLink } from './chesscom';
 import { ChessComGames, fromText, isLink, summarize, type GameSummary } from './import';
 import { accuracy, phases, type Phase } from './review/accuracy';
-import { browserTransport, EnginePool, loadNetwork, type Network } from './review/engine';
+import { browserTransport, EnginePool, loadNetwork } from './review/engine';
 import { explain, headline, LABEL, sanLine } from './review/explain';
 import { makeNode, parseGame } from './review/game';
 import { balance, play } from './review/material';
@@ -17,6 +17,7 @@ import { evaluate, openingName, reviewGame, reviewNode, type Book } from './revi
 import { gameRating } from './review/rating';
 import { ep, formatLine, formatScore } from './review/score';
 import { CLASSES, type Game, type MoveClass, type Node } from './review/types';
+import { DEPTHS, ENGINES, loadSettings, parseKey, reviewKey, storeSettings, workerCount, WORKERS } from './settings';
 import { badge, COLOR, icon } from './ui/icons';
 import { moveSound, soundOn, toggleSound } from './ui/sound';
 
@@ -31,16 +32,8 @@ const OK_CLASSES: MoveClass[] = ['brilliant', 'great', 'best', 'excellent', 'goo
 // ---------- state ----------
 let book: Book = {};
 let pool: Promise<EnginePool> | undefined;
-let poolQuality = '';
-const QUALITY: Record<string, { label: string; network: Network; depth: number; workers: number }> = {
-  fast: { label: 'Fast: lite network, depth 16', network: 'lite', depth: 16, workers: 6 },
-  standard: { label: 'Standard: full network, depth 16', network: 'full', depth: 16, workers: 4 },
-  deep: { label: 'Deep: full network, depth 20', network: 'full', depth: 20, workers: 4 },
-};
-let quality = localStorage.getItem('quality') ?? '';
-// The full network is a 99 MB download, too much for a phone by default.
-if (!(quality in QUALITY)) quality = matchMedia('(pointer: coarse)').matches ? 'fast' : 'standard';
-let depth = QUALITY[quality].depth;
+let poolKey = '';
+let settings = loadSettings();
 let game: Game | undefined;
 let tab: 'report' | 'moves' = 'report';
 let ply = 0;
@@ -102,14 +95,19 @@ function showImport(error = '') {
         <label for="user">Or find your games by chess.com username</label>
         <div class="row"><input id="user" autocomplete="off" spellcheck="false" value="${esc(localStorage.getItem('user') ?? '')}" /><button>Find games</button></div>
       </form>
-      <label class="depth">Stockfish 19
-        <select id="quality">${Object.entries(QUALITY).map(([k, q]) => `<option value="${k}" ${k === quality ? 'selected' : ''}>${q.label}</option>`).join('')}</select>
-      </label>
+      <fieldset class="settings"><legend>Analysis</legend>
+        <label>Engine <select id="engine">${Object.entries(ENGINES).map(([k, e]) => option(k, e.label, settings.engine)).join('')}</select></label>
+        <label>Depth <select id="depth">${Object.entries(DEPTHS).map(([d, name]) => option(d, `${d} (${name})`, String(settings.depth))).join('')}</select></label>
+        <label>Engines at once <select id="workers">${WORKERS.map((n) => option(String(n), n ? String(n) : `Automatic (${workerCount({ ...settings, workers: 0 })})`, String(settings.workers))).join('')}</select></label>
+        <small>${ENGINES[settings.engine].note}${settings.depth > 20 ? ' Great depth takes much longer and usually changes little.' : ''}${workerCount(settings) > 4 && settings.engine !== 'lite' ? ' Each engine needs about 400 MB of memory.' : ''}</small>
+      </fieldset>
       <div id="found"></div>
       <small class="about">Not affiliated with chess.com or Lichess. Games are analysed on your own device.${import.meta.env.VITE_REPO ? ` <a href="${import.meta.env.VITE_REPO}">Source code</a>` : ''}</small>
     </div>`;
   renderFound();
 }
+
+const option = (value: string, label: string, chosen: string) => `<option value="${value}" ${value === chosen ? 'selected' : ''}>${label}</option>`;
 
 const gameButton = (g: GameSummary, attr: string) => `
     <button class="game" ${attr}>
@@ -159,11 +157,13 @@ function closePool() {
 
 /** Starts Stockfish, or returns the engines already running with the chosen settings. */
 function engines(): Promise<EnginePool> {
-  if (pool && poolQuality === quality) return pool;
+  const count = workerCount(settings);
+  const key = `${settings.engine} ${count}`;
+  if (pool && poolKey === key) return pool;
   closePool();
-  const { network, workers } = QUALITY[quality];
-  poolQuality = quality;
-  const starting = loadNetwork(network).then((wasm) => new EnginePool(Math.max(1, Math.min(workers, (navigator.hardwareConcurrency || 4) - 2)), () => browserTransport(network, wasm)));
+  const { file } = ENGINES[settings.engine];
+  poolKey = key;
+  const starting = loadNetwork(file).then((wasm) => new EnginePool(count, () => browserTransport(file, wasm)));
   starting.catch(() => { if (pool === starting) pool = undefined; });
   return (pool = starting);
 }
@@ -183,23 +183,28 @@ async function open(g: GameSummary) {
   renderBoard();
   try {
     if (!Object.keys(book).length) book = (await import('./data/openings.json')).default as Book;
-    const found = findSaved(g.pgn, quality);
+    const found = findSaved(g.pgn, reviewKey(settings));
     const saved = found?.evals.length === parsed.nodes.length ? found : undefined;
     if (saved) parsed.nodes.forEach((n, i) => { n.eval = saved.evals[i]; });
     // A saved review needs no engine until the user explores a line.
     const running = saved ? undefined : await engines();
     if (mine !== session) return;
-    await reviewGame(parsed, depth, running, book, (done, total) => {
+    const began = Date.now();
+    const timeLeft = (done: number, total: number) => {
+      const s = ((Date.now() - began) / done) * (total - done) / 1000;
+      return done < 8 || s < 10 ? '' : s < 90 ? ` · about ${Math.round(s / 10) * 10} seconds left` : ` · about ${Math.round(s / 60)} minutes left`;
+    };
+    await reviewGame(parsed, settings.depth, running, book, (done, total) => {
       if (mine !== session) return;
       $<HTMLProgressElement>('progress').value = done / total;
-      $('.progress p').textContent = `${done} of ${total} positions`;
+      $('.progress p').textContent = `${done} of ${total} positions${timeLeft(done, total)}`;
     });
   } catch (e) {
     if (mine === session) showImport(`The analysis stopped: ${(e as Error).message}`);
     return;
   }
   if (mine !== session) return;
-  saveReview(g.pgn, quality, parsed);
+  saveReview(g.pgn, reviewKey(settings), parsed);
   renderReview();
 }
 
@@ -209,7 +214,7 @@ async function analyseSide() {
   const p = path();
   try {
     const running = await engines();
-    await Promise.all([evaluate(p.slice(0, -1), game!.startFen, depth, running, true), evaluate(p, game!.startFen, depth, running, true)]);
+    await Promise.all([evaluate(p.slice(0, -1), game!.startFen, settings.depth, running, true), evaluate(p, game!.startFen, settings.depth, running, true)]);
   } catch (e) {
     if (mine === session && $('#coach')) $('#coach').innerHTML = `<div class="bubble"><p>${esc((e as Error).message)}</p><button data-leave>Back to game</button></div>`;
     return;
@@ -473,8 +478,7 @@ document.addEventListener('click', (e) => {
   const d = b.dataset;
   if ('saved' in d) {
     const s = savedReviews()[Number(d.saved)];
-    quality = s.quality in QUALITY ? s.quality : quality;
-    depth = QUALITY[quality].depth;
+    settings = { ...settings, ...parseKey(s.quality) };
     void guarded(() => open(summarize(s.pgn)));
   } else if ('open' in d) void guarded(() => open(found[Number(d.open)]));
   else if ('more' in d) void loadMore();
@@ -528,10 +532,15 @@ document.addEventListener('submit', (e) => {
 
 document.addEventListener('change', async (e) => {
   const t = e.target as HTMLInputElement;
-  if (t.id === 'quality') {
-    quality = t.value;
-    depth = QUALITY[quality].depth;
-    localStorage.setItem('quality', quality);
+  if (['engine', 'depth', 'workers'].includes(t.id)) {
+    settings = { ...settings, [t.id]: t.id === 'engine' ? t.value : Number(t.value) };
+    storeSettings(settings);
+    const typed = $<HTMLTextAreaElement>('#pgn').value;
+    const name = $<HTMLInputElement>('#user').value;
+    showImport();
+    $<HTMLTextAreaElement>('#pgn').value = typed;
+    $<HTMLInputElement>('#user').value = name;
+    $(`#${t.id}`).focus();
   }
   if (t.id === 'file' && t.files?.[0]) void loadText(await t.files[0].text());
 });
