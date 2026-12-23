@@ -2,11 +2,11 @@ import type { Color } from 'chess.js';
 import { ep } from './score';
 import type { Game, Node, PosEval } from './types';
 
-// Fitted on 397 rated chess.com games (792 players, rated 100–3200) with cross-validation; see the README.
+// Fitted on 1,009 rated chess.com games (both players, rated 100–3200) with cross-validation; see the README.
 // Estimated from the moves alone, the typical error is about 400 points.
-const FIT = { base: 609.2, cpLoss: -171.86, best: 1283.54, liveLoss: -306.68, book: 69.04, rapid: -507.71 };
+const FIT = { base: 1026.73, cpLoss: -167.09, best: 906.65, liveLoss: -298.56, book: 68.28, rapid: -521.38 };
 /** What that formula gives on average for a player rated r: one game pulls the estimate towards the middle. */
-const typical = (r: number) => 499.94 + 0.687786 * r - 7.18933e-5 * r * r;
+const typical = (r: number) => 843.85 + 0.551981 * r - 3.78691e-5 * r * r;
 const MIN_MOVES = 10;
 
 export interface GameRating { value: number; /** False when the PGN had no rating to compare with. */ compared: boolean }

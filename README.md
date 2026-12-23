@@ -51,11 +51,11 @@ These bands follow chess.com's published ones. chess.com describes the special g
 - **Miss**: failing to punish the opponent's mistake or to play a forced mate, without ending up worse.
 - **Book**: the position is in the Lichess openings list. **Forced**: there was only one legal move.
 
-Accuracy and the winning-chances curve use Lichess's public formulas, because chess.com's are not public. Compared with chess.com's own scores on 638 player scores from beginner to master, accuracy averaged 0.3 points lower, differed by 7.6 points on average in either direction and correlated 0.80 (lite network, depth 14).
+Accuracy and the winning-chances curve use Lichess's public formulas, because chess.com's are not public. Compared with 1,532 of chess.com's own scores from beginner to master, accuracy averaged 0.9 points higher, differed by 6.8 points on average in either direction and correlated 0.78 (lite network, depth 14).
 
 ## Game rating
 
-`src/review/rating.ts` scores a player's moves with a formula fitted on 397 rated chess.com games (792 players rated 100-3200). It uses average loss, loss while the game was still undecided, share of best moves, book moves and time control. On games it hadn't seen it was off by about 400 points (median), and one game pulls every estimate towards the middle. So when the ratings are known, the game rating is the player's own rating plus or minus how the game compares with typical games at that level. chess.com describes its game rating in similar terms, but its formula is not public and the numbers will differ.
+`src/review/rating.ts` scores a player's moves with a formula fitted on 1,009 rated chess.com games (both players, rated 100-3200). It uses average loss, loss while the game was still undecided, share of best moves, book moves and time control. On games it hadn't seen it was off by about 400 points (median), and one game pulls every estimate towards the middle. So when the ratings are known, the game rating is the player's own rating plus or minus how the game compares with typical games at that level. chess.com describes its game rating in similar terms, but its formula is not public and the numbers will differ.
 
 ## Credits and licence
 
