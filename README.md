@@ -4,9 +4,10 @@ Paste a chess.com game link and get a full game review, analysed on your own com
 
 ```
 npm install
-npm run dev      # opens the app in your browser
+npm start        # builds the app and opens it in your browser
+npm run dev      # for changing the code: reloads the page on every edit
 npm test         # type-check and tests, including real engine runs
-npm run build && npm run preview    # optimised build
+npm run build    # only builds, into dist/
 ```
 
 Pasting a link starts the review. `http://localhost:5173/?game=<link>` opens a game directly. Lichess game links, PGNs, `.pgn` files and chess.com username search work too. Keys: ←/→ step, ↑/↓ start/end, F flips the board. Move pieces on the board to explore your own lines.
@@ -29,7 +30,7 @@ Every push to `main` publishes the app to GitHub Pages (`.github/workflows/pages
 
 ## How chess.com games are fetched
 
-The local server (`server/chesscom.ts`) forwards game lookups to chess.com, so the app needs `npm run dev` or `npm run preview`; hosting `dist/` alone isn't enough. Username search uses chess.com's documented API. That API can't look up a game by its link, so links use the undocumented address chess.com's own site uses. If chess.com changes it, links stop working but username search and PGNs don't. Games still in progress are refused.
+The local server (`server/chesscom.ts`) forwards game lookups to chess.com, so the app needs `npm start` or `npm run dev`; hosting `dist/` alone isn't enough. Username search uses chess.com's documented API. That API can't look up a game by its link, so links use the undocumented address chess.com's own site uses. If chess.com changes it, links stop working but username search and PGNs don't. Games still in progress are refused.
 
 ## How moves are graded
 

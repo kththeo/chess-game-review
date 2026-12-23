@@ -95,7 +95,7 @@ export async function api(path: string) {
     r = await fetch(HOSTED ? `https://api.chess.com/pub/${path}` : `/api/chesscom/${path}`);
   } catch {
     if (HOSTED) throw new Error('Could not reach chess.com. Try again in a minute, or paste the PGN instead (Share → PGN on the game page).');
-    throw new Error("The app's local server isn't running. Start it again with “npm run dev”.");
+    throw new Error("The app's local server isn't running. Start it again with “npm start”.");
   }
   if (r.status === 404) return undefined;
   if (r.status === 504) throw new Error('Could not reach chess.com. Are you online?');
