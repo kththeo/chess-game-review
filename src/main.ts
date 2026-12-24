@@ -18,11 +18,14 @@ import { gameRating } from './review/rating';
 import { ep, formatLine, formatScore } from './review/score';
 import { CLASSES, type Game, type MoveClass, type Node } from './review/types';
 import { DEPTHS, ENGINES, loadSettings, parseKey, reviewKey, storeSettings, workerCount, WORKERS } from './settings';
+import { account } from './account';
+import { departure, START } from './repertoire/model';
+import { repertoire } from './repertoire/store';
+import { openings } from './repertoire/view';
+import { $, esc, legalDests, option } from './ui/dom';
 import { badge, COLOR, icon } from './ui/icons';
 import { moveSound, soundOn, toggleSound } from './ui/sound';
 
-const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const playerName = (h: Record<string, string>, side: 'White' | 'Black') => (h[side] && h[side] !== '?' ? h[side] : side);
 const turnOf = (n: Node) => n.fen.split(' ')[1] as Color;
 /** Coloured in the move list and dotted on the graph. */
@@ -51,6 +54,8 @@ let source: ChessComGames | undefined;
 let found: GameSummary[] = [];
 /** Bumped whenever a new game is opened so late results of the old one are dropped. */
 let session = 0;
+type Page = 'review' | 'openings' | 'account';
+let page: Page = 'review';
 
 const path = (): Node[] => (side ? [...game!.nodes.slice(0, side.base + 1), ...side.nodes.slice(0, side.at)] : game!.nodes.slice(0, ply + 1));
 const current = (): Node => path().at(-1)!;
@@ -59,6 +64,7 @@ const failedTry = () => !!side && retry !== undefined && side.at === 1 && !!curr
 
 // ---------- layout ----------
 $('#app').innerHTML = `
+  <nav id="site"><a href="#review">Review</a><a href="#openings">Openings</a><a href="#account">Log in</a></nav>
   <main>
     <section class="board-col">
       <div class="player" id="top"></div>
@@ -73,7 +79,7 @@ const ground = Chessground($('#board'), {
   coordinatesOnSquares: false,
   highlight: { lastMove: false, check: true },
   animation: { duration: 180 },
-  movable: { free: false, color: undefined, showDests: true, events: { after: (from, to) => userMove(from, to) } },
+  movable: { free: false, color: undefined, showDests: true, events: { after: (from, to) => (page === 'openings' ? openings.move(from, to) : userMove(from, to)) } },
   premovable: { enabled: false },
 });
 
@@ -111,8 +117,6 @@ function showImport(error = '') {
     </div>`;
   renderFound();
 }
-
-const option = (value: string, label: string, chosen: string) => `<option value="${value}" ${value === chosen ? 'selected' : ''}>${label}</option>`;
 
 const gameButton = (g: GameSummary, attr: string) => `
     <button class="game" ${attr}>
@@ -292,7 +296,7 @@ function startRetry() {
 // ---------- rendering ----------
 function setEvalBar(whiteEp: number, label: string) {
   const bar = $('#evalbar');
-  bar.classList.toggle('flipped', orientation === 'black');
+  bar.classList.toggle('flipped', ground.state.orientation === 'black');
   $('#evalbar > div').style.height = `${Math.max(3, Math.min(97, whiteEp * 100))}%`;
   $('#evalbar > span').textContent = label.replace(/^[+-]/, '').replace(/(\.\d)\d$/, '$1');
   bar.classList.toggle('white-ahead', whiteEp >= 0.5);
@@ -322,13 +326,11 @@ function renderBoard() {
     const best = n.review?.best;
     if (best && best !== n.move.lan && !failedTry() && ['good', ...RETRY_CLASSES].includes(cls!)) shapes.push({ orig: best.slice(0, 2) as Key, dest: best.slice(2, 4) as Key, brush: 'green' });
   }
-  const dests = new Map<Key, Key[]>();
   const ready = !!n.eval || !!side;
-  if (ready) for (const m of c.moves({ verbose: true })) dests.set(m.from, [...(dests.get(m.from) ?? []), m.to]);
   const turn = turnOf(n) === 'w' ? 'white' : 'black';
   ground.set({
     fen: n.fen, orientation, turnColor: turn, check: c.isCheck(),
-    movable: { color: ready ? turn : undefined, dests },
+    movable: { color: ready ? turn : undefined, dests: ready ? legalDests(c) : new Map() },
     highlight: { custom },
     drawable: { autoShapes: shapes },
   });
@@ -350,6 +352,7 @@ function renderPlayers(n: Node) {
 }
 
 function renderReview() {
+  if (page !== 'review') return;
   $('#panel').innerHTML = `
     <header><button data-new class="new" title="Review another game">New game</button>
       <nav><button data-tab="report" aria-pressed="${tab === 'report'}">Report</button><button data-tab="moves" aria-pressed="${tab === 'moves'}">Moves</button></nav></header>
@@ -369,6 +372,7 @@ function renderReview() {
 
 /** Refreshes everything that depends on the current position. */
 function renderPosition() {
+  if (page !== 'review') return;
   renderBoard();
   if (tab === 'moves') {
     $('#coach').innerHTML = coachHtml();
@@ -397,6 +401,8 @@ function reportHtml() {
     : 'Game rating: estimated from the moves alone, because this game has no player ratings. Very rough, often 400 points off or more.';
   const opening = openingName(g.nodes);
   const ending = h.Termination && !/^normal$/i.test(h.Termination) ? h.Termination : (h.Result ?? '*').replace('1/2-1/2', '½-½');
+  const left = whose === 'both' || g.startFen !== START ? undefined : departure(repertoire()[whose], whose, g.nodes.slice(1).map((n) => n.move!));
+  const leftText = !left ? '' : left.kind === 'forgot' ? `Your repertoire says ${left.saved} on move ${Math.floor(left.ply / 2) + 1}, but you played ${left.played}.` : `You followed your repertoire until move ${Math.floor(left.ply / 2) + 1}.`;
   return `
     <table class="report">
       <thead><tr><th></th><td>${esc(playerName(h, 'White'))}</td><td></td><td>${esc(playerName(h, 'Black'))}</td></tr></thead>
@@ -411,7 +417,7 @@ function reportHtml() {
         ${phaseRow('opening')}${phaseRow('middlegame')}${phaseRow('endgame')}
       </tbody>
     </table>
-    <p class="dim">${opening ? `${esc(opening)}<br>` : ''}${esc(ending)}</p>
+    <p class="dim">${opening ? `${esc(opening)}<br>` : ''}${leftText ? `${esc(leftText)}<br>` : ''}${esc(ending)}</p>
     ${ratingNote && `<small>${ratingNote}</small>`}`;
 }
 
@@ -520,16 +526,18 @@ function go(where: string) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if (!game?.nodes.at(-1)?.review || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).matches('input, textarea, select')) return;
+  if ((page === 'review' ? !game?.nodes.at(-1)?.review : page !== 'openings') || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).matches('input, textarea, select')) return;
   const where = { ArrowLeft: 'prev', ArrowRight: 'next', ArrowUp: 'start', ArrowDown: 'end', f: 'flip' }[e.key];
   if (!where) return;
   e.preventDefault();
-  go(where);
+  if (page === 'openings') openings.key(where); else go(where);
 });
 
 document.addEventListener('submit', (e) => {
+  if (page !== 'review') return;
   e.preventDefault();
   if ((e.target as Element).id === 'pgn-form') return void loadText($<HTMLTextAreaElement>('#pgn').value);
+  if ((e.target as Element).id !== 'user-form') return;
   const user = $<HTMLInputElement>('#user').value.trim();
   if (!user) return;
   localStorage.setItem('user', user);
@@ -562,14 +570,37 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('paste', (e) => {
   const text = e.clipboardData?.getData('text') ?? '';
   const field = (e.target as Element).id;
-  if (field === 'user' || !(isLink(text) || (field !== 'pgn' && /^\s*(\[\w+ "|1\.)/.test(text)))) return;
+  if (['user', 'games-user'].includes(field) || !(isLink(text) || (field !== 'pgn' && /^\s*(\[\w+ "|1\.)/.test(text)))) return;
   e.preventDefault();
+  if (page !== 'review') location.hash = 'review';
+  turnTo('review');
   if (!$('#pgn')) showImport();
   $<HTMLTextAreaElement>('#pgn').value = text.trim();
   void loadText(text);
 });
 
+// ---------- pages ----------
+function turnTo(next: Page) {
+  document.querySelectorAll('#site a').forEach((a) => a.toggleAttribute('aria-current', a.getAttribute('href') === `#${next}`));
+  if (next === page) return;
+  // A finished review stays open in the background; an unfinished one is stopped.
+  const finished = !!game?.nodes.at(-1)?.review;
+  if (page === 'review' && !finished) { session++; closePool(); game = undefined; }
+  ({ openings, account, review: undefined })[page]?.hide();
+  page = next;
+  $('#top').innerHTML = $('#bottom').innerHTML = '';
+  if (page === 'review') { if (finished) renderReview(); else showImport(); return; }
+  ground.set({ fen: 'start', orientation: 'white', movable: { color: undefined }, highlight: { custom: new Map() }, drawable: { autoShapes: [] }, check: false });
+  setEvalBar(0.5, '');
+  (page === 'openings' ? openings : account).show();
+}
+const fromHash = (): Page => (location.hash === '#openings' ? 'openings' : location.hash === '#account' ? 'account' : 'review');
+addEventListener('hashchange', () => turnTo(fromHash()));
+
 showImport();
+openings.init({ ground, setEvalBar });
+void account.init(() => { location.hash = 'account'; });
+turnTo(fromHash());
 // http://localhost:5173/?game=<link> opens a game directly.
 const linked = new URLSearchParams(location.search).get('game');
 if (linked) {

@@ -26,6 +26,32 @@ Choose the engine, depth (12-28) and how many engines run at once on the start s
 
 A 45-move game on a 10-core Mac took about 10 seconds at depth 16 (the default), 47 at depth 20 and 160 at depth 24 with Stockfish 19. chess.com doesn't publish its depth.
 
+## Openings
+
+The Openings page builds a repertoire: one saved move for each position where it's your turn.
+
+- **Build** shows what players at a chosen rating do in each position and points to your biggest gap, the most common position you have no answer to. "Prepared" is the share of games that never reach such a gap; gaps rarer than the chosen goal are ignored.
+- **Practise** uses spaced repetition: a remembered move comes back after 1, 3, 7, 16, 35 and then 90 days, a forgotten one straight away.
+- **Games** checks a chess.com player's latest games (up to 60) and shows where each one left the repertoire.
+
+The logic is in `src/repertoire/model.ts`. The move statistics in `public/book/` come from rated chess.com blitz and rapid games, up to move 12, in five rating bands. To rebuild them:
+
+```
+node scripts/crawl-openings.mjs games.jsonl 60    # collect games for 60 minutes; stores no player names
+node scripts/build-explorer.mjs games.jsonl
+```
+
+## Login
+
+Login is optional and only stores the repertoire. It uses [Supabase](https://supabase.com) with Google sign-in and stays hidden until `src/config.ts` is filled in.
+
+1. Create a Supabase project and run `supabase/setup.sql` in its SQL editor. The script makes sure each user can only reach their own data.
+2. In Google Cloud, create an OAuth client of type *Web application*. Its redirect URI is shown on Supabase's Google provider page. Paste the client ID and secret into that same page, never into this project.
+3. In Supabase, under Authentication → URL Configuration, set the website's address as Site URL and add it and `http://localhost:5173/` as redirect URLs.
+4. Put the project URL and the publishable key (`sb_publishable_…`) in `src/config.ts`. Both are meant to be public.
+
+Changes are combined per position, the newest one winning, so several devices can be used at once.
+
 ## Website version
 
 Every push to `main` publishes the app to GitHub Pages (`.github/workflows/pages.yml`). Everything still runs in the visitor's browser. The site has no server, so a chess.com link also needs the username of one of the players, once; the game is then found through chess.com's official API.

@@ -20,3 +20,11 @@ export function saveReview(pgn: string, quality: string, game: Game) {
     try { return localStorage.setItem(KEY, JSON.stringify(list)); } catch { list = list.slice(0, -1); }
   }
 }
+
+/** Drops the oldest saved review. False when there is none left. */
+export function makeRoom(): boolean {
+  const list = savedReviews();
+  if (!list.length) return false;
+  localStorage.setItem(KEY, JSON.stringify(list.slice(0, -1)));
+  return true;
+}
