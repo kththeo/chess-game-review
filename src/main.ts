@@ -25,7 +25,10 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const playerName = (h: Record<string, string>, side: 'White' | 'Black') => (h[side] && h[side] !== '?' ? h[side] : side);
 const turnOf = (n: Node) => n.fen.split(' ')[1] as Color;
-const KEY_CLASSES: MoveClass[] = ['brilliant', 'great', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+/** Coloured in the move list and dotted on the graph. */
+const MARKED_CLASSES: MoveClass[] = ['brilliant', 'great', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+/** Where "Next key move" stops. Inaccuracies are too small and too many. */
+const KEY_CLASSES: MoveClass[] = ['brilliant', 'great', 'mistake', 'miss', 'blunder'];
 const RETRY_CLASSES: MoveClass[] = ['inaccuracy', 'mistake', 'miss', 'blunder'];
 const OK_CLASSES: MoveClass[] = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'forced'];
 
@@ -42,6 +45,8 @@ let side: { base: number; nodes: Node[]; at: number } | undefined;
 /** Set while the user looks for a better move than the one played at this ply. */
 let retry: number | undefined;
 let orientation: 'white' | 'black' = 'white';
+/** Whose moves "Next key move" stops at. Known from the chess.com username, otherwise both until the user picks. */
+let whose: Color | 'both' = 'both';
 let source: ChessComGames | undefined;
 let found: GameSummary[] = [];
 /** Bumped whenever a new game is opened so late results of the old one are dropped. */
@@ -172,7 +177,9 @@ async function open(g: GameSummary) {
   const parsed = parseGame(g.pgn);
   const mine = ++session;
   const user = localStorage.getItem('user')?.toLowerCase();
-  orientation = user && parsed.headers.Black?.toLowerCase() === user ? 'black' : 'white';
+  const plays = (name: 'White' | 'Black') => !!user && parsed.headers[name]?.toLowerCase() === user;
+  orientation = plays('Black') ? 'black' : 'white';
+  whose = plays('White') ? 'w' : plays('Black') ? 'b' : 'both';
   game = parsed;
   side = retry = undefined;
   ply = game.nodes.length - 1;
@@ -348,6 +355,7 @@ function renderReview() {
       <nav><button data-tab="report" aria-pressed="${tab === 'report'}">Report</button><button data-tab="moves" aria-pressed="${tab === 'moves'}">Moves</button></nav></header>
     <div class="body">${tab === 'report' ? reportHtml() : '<div id="coach"></div><div id="lines"></div><div id="moves"></div>'}</div>
     ${tab === 'report' ? '<button class="primary wide" data-start>Start review</button>' : ''}
+    ${whoseHtml()}
     ${graphHtml()}
     <footer>
       <button data-go="start" aria-label="First move" title="First move (↑)">⏮</button><button data-go="prev" aria-label="Previous move" title="Previous move (←)">◀</button>
@@ -429,7 +437,10 @@ function coachHtml() {
     <p>${failedTry() ? 'Not quite. There is something better.' : `${solved ? 'That works! ' : ''}${esc(explain(n, p.at(-2)!))}`}</p><div class="row">${buttons.join('')}</div></div>`;
 }
 
-const nextKeyButton = () => (game!.nodes.some((n) => n.ply > ply && KEY_CLASSES.includes(n.review!?.cls)) ? '<button class="primary" data-key>Next key move</button>' : '');
+const isKeyMove = (n: Node) => !!n.review && KEY_CLASSES.includes(n.review.cls) && (whose === 'both' || n.move!.color === whose);
+const nextKeyButton = () => (game!.nodes.some((n) => n.ply > ply && isKeyMove(n)) ? '<button class="primary" data-key>Next key move</button>' : '<span class="dim">No more key moves</span>');
+
+const whoseHtml = () => `<div class="whose" role="group" aria-label="Key moves for"><span class="dim">Key moves for</span>${([['w', 'White'], ['b', 'Black'], ['both', 'Both']] as const).map(([v, label]) => `<button data-whose="${v}" aria-pressed="${whose === v}">${label}</button>`).join('')}</div>`;
 
 function linesHtml() {
   const n = current();
@@ -438,7 +449,7 @@ function linesHtml() {
   return n.eval.lines.map((l, i) => `<div class="line"><b class="${(l.mate ?? l.cp ?? 0) < 0 ? 'b' : 'w'}">${formatLine(l)}</b> ${sanLine(n.fen, l.pv).map((m, j) => `<button data-line="${i} ${j}">${m.label}${m.label ? ' ' : ''}${esc(m.san)}</button>`).join(' ')}</div>`).join('');
 }
 
-const moveButton = (n: Node, attr: string, active: boolean) => `<button class="mv ${active ? 'active' : ''}" ${attr}>${n.review ? icon(n.review.cls) : '<i></i>'}<span ${n.review && KEY_CLASSES.includes(n.review.cls) ? `style="color:${COLOR[n.review.cls]}"` : ''}>${esc(n.move!.san)}</span></button>`;
+const moveButton = (n: Node, attr: string, active: boolean) => `<button class="mv ${active ? 'active' : ''}" ${attr}>${n.review ? icon(n.review.cls) : '<i></i>'}<span ${n.review && MARKED_CLASSES.includes(n.review.cls) ? `style="color:${COLOR[n.review.cls]}"` : ''}>${esc(n.move!.san)}</span></button>`;
 const moveNo = (n: Node) => Number(n.move!.before.split(' ')[5]);
 
 function movesHtml() {
@@ -461,7 +472,7 @@ function graphHtml() {
   const last = nodes.length - 1;
   const y = (n: Node) => 100 - 100 * ep(n.eval!, turnOf(n), 'w');
   const pts = nodes.map((n, i) => `${i},${y(n).toFixed(2)}`).join(' ');
-  const dots = nodes.filter((n) => n.review && KEY_CLASSES.includes(n.review.cls)).map((n) => `<i style="left:${(100 * n.ply) / last}%;top:${y(n)}%;background:${COLOR[n.review!.cls]}"></i>`).join('');
+  const dots = nodes.filter((n) => n.review && MARKED_CLASSES.includes(n.review.cls)).map((n) => `<i style="left:${(100 * n.ply) / last}%;top:${y(n)}%;background:${COLOR[n.review!.cls]}"></i>`).join('');
   return `<div id="graph" title="White's winning chances. Click to jump to a move."><svg viewBox="0 0 ${last} 100" preserveAspectRatio="none" aria-hidden="true"><polygon points="0,100 ${pts} ${last},100" /><line x1="0" x2="${last}" y1="50" y2="50" /></svg>${dots}<b id="cursor"></b></div>`;
 }
 
@@ -489,7 +500,8 @@ document.addEventListener('click', (e) => {
   else if ('side' in d) { side!.at = Number(d.side); step(0); }
   else if ('jump' in d) { const [color, cls] = d.jump!.split(' '); gotoNext((n) => n.move!.color === color && n.review!.cls === cls); }
   else if ('sound' in d) { toggleSound(); renderReview(); }
-  else if ('key' in d) gotoNext((n) => KEY_CLASSES.includes(n.review!.cls));
+  else if ('key' in d) gotoNext(isKeyMove);
+  else if ('whose' in d) { whose = d.whose as typeof whose; renderReview(); }
   else if ('go' in d) go(d.go!);
   else if ('retry' in d) startRetry();
   else if ('again' in d) { side = undefined; renderReview(); }

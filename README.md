@@ -12,6 +12,8 @@ npm run build    # only builds, into dist/
 
 Pasting a link starts the review. `http://localhost:5173/?game=<link>` opens a game directly. Lichess game links, PGNs, `.pgn` files and chess.com username search work too. Keys: ←/→ step, ↑/↓ start/end, F flips the board. Move pieces on the board to explore your own lines.
 
+**Next key move** jumps between brilliant and great moves, mistakes, misses and blunders. It stops only at your own moves when your chess.com username is saved and matches a player; otherwise pick White, Black or Both above the graph.
+
 ## Engine
 
 Choose the engine, depth (12-28) and how many engines run at once on the start screen.
