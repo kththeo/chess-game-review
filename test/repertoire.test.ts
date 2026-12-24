@@ -1,6 +1,6 @@
 import { Chess } from 'chess.js';
 import { describe, expect, test } from 'vitest';
-import { answer, clean, departure, INTERVALS, keyOf, merge, movesPlayed, practised, removeAnswer, saveLine, START, walk, type Cards, type Repertoire } from '../src/repertoire/model';
+import { answer, botMove, clean, departure, INTERVALS, keyOf, merge, movesPlayed, practised, removeAnswer, saveLine, START, tree, type Cards, type Repertoire } from '../src/repertoire/model';
 
 const moves = (pgn: string) => { const c = new Chess(); for (const san of pgn.split(' ').filter(Boolean)) c.move(san); return c.history({ verbose: true }); };
 const after = (pgn: string) => moves(pgn).at(-1)?.after ?? START;
@@ -18,32 +18,46 @@ test('reads how often moves are played', () => {
   expect(movesPlayed(stats, after('a4'))).toEqual({ games: 0, moves: [] });
 });
 
-describe('gaps', () => {
-  test('an empty repertoire has one gap: the first move', () => {
-    const w = walk({}, 'w', stats, 0.02);
-    expect(w.gaps.map((g) => g.line)).toEqual([[]]);
-    expect(w.coverage).toBe(0);
-    expect(walk({}, 'b', stats, 0.02).gaps.map((g) => g.line)).toEqual([['e2e4'], ['d2d4']]);
+describe('the tree of saved lines', () => {
+  const uci = (pgn: string) => moves(pgn).map((m) => m.lan);
+  test('lists every position with an answer and every line to its end', () => {
+    const t = tree(cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5', 'e4 c5 Nf3'), 'w');
+    expect(t.spots).toHaveLength(4);
+    expect(t.lines.sort()).toEqual([uci('e4 c5 Nf3'), uci('e4 e5 Nf3 Nc6 Bb5')]);
   });
-  test('are ranked by how often they happen, and rare ones are ignored', () => {
-    const w = walk(cardsFrom('w', 'e4 e5 Nf3'), 'w', stats, 0.02);
-    expect(w.prepared.map((p) => p.line)).toEqual([[], ['e2e4', 'e7e5']]);
-    expect(w.gaps.map((g) => [g.line.at(-1), Number(g.chance.toFixed(3))])).toEqual([['b8c6', 0.375], ['c7c5', 0.3], ['d7d6', 0.125]]);
-    expect(w.coverage).toBeCloseTo(0.2);
+  test('can start further in', () => {
+    const cards = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5', 'e4 c5 Nf3');
+    expect(tree(cards, 'w', uci('e4 e5')).lines).toEqual([uci('e4 e5 Nf3 Nc6 Bb5')]);
+    expect(tree(cards, 'w', uci('e4 e5 Nf3 Nc6 Bb5'))).toEqual({ spots: [], lines: [] });
   });
-  test('saved answers to rare moves still count as prepared', () => {
-    expect(walk(cardsFrom('w', 'e4 a6 d4'), 'w', stats, 0.02).prepared).toHaveLength(2);
+  test('works for Black, and is empty when nothing is saved', () => {
+    expect(tree(cardsFrom('b', 'e4 c5', 'd4 Nf6 c4 e6'), 'b').lines.sort()).toEqual([uci('d4 Nf6 c4 e6'), uci('e4 c5')]);
+    expect(tree({}, 'w')).toEqual({ spots: [], lines: [] });
+    expect(tree({}, 'b')).toEqual({ spots: [], lines: [] });
   });
-  test('another move order reaches the same answer', () => {
+  test('another move order reaches the same answer once', () => {
     const cards = cardsFrom('w', 'd4 Nf6 c4 e6 Nc3', 'd4 e6 c4 Nf6');
-    const w = walk(cards, 'w', {}, 0.02);
     expect(answer(cards, after('d4 e6 c4 Nf6'))?.move).toBe('b1c3');
-    expect(w.prepared.filter((p) => p.card.move === 'b1c3')).toHaveLength(1);
+    const t = tree(cards, 'w');
+    expect(t.spots.filter((p) => answer(cards, p.fen)?.move === 'b1c3')).toHaveLength(1);
+    expect(t.lines).toHaveLength(2);
   });
   test('repeating positions do not loop forever', () => {
     const cards = cardsFrom('w', 'Nf3 Nf6');
     cards[keyOf(after('Nf3 Nf6'))] = { move: 'f3g1', step: 0, due: 0, t: 1 };
-    expect(walk(cards, 'w', {}, 0.02).prepared).toHaveLength(2);
+    cards[keyOf(after('Nf3 Nf6 Ng1 Ng8'))] = { move: 'g1f3', step: 0, due: 0, t: 1 };
+    expect(tree(cards, 'w').spots).toHaveLength(2);
+  });
+});
+
+describe('the practice bot', () => {
+  const cards = cardsFrom('w', 'e4 e5 Nf3', 'e4 a6 d4');
+  const picks = (anything: boolean, avoid = new Set<string>()) => new Set([...Array(100).keys()].map((i) => botMove(cards, stats, after('e4'), avoid, anything, () => i / 100)));
+  test('plays only saved lines, rare ones too', () => expect(picks(false)).toEqual(new Set(['e7e5', 'a7a6'])));
+  test('can add common moves without an answer, but no rare ones', () => expect(picks(true)).toEqual(new Set(['e7e5', 'a7a6', 'c7c5'])));
+  test('stops at the end of a line and does not repeat positions', () => {
+    expect(botMove(cards, stats, after('e4 e5 Nf3'), new Set(), false)).toBeUndefined();
+    expect(picks(false, new Set([keyOf(after('e4 e5'))]))).toEqual(new Set(['a7a6']));
   });
 });
 
@@ -58,8 +72,10 @@ test('saving a line keeps progress on moves that were already known', () => {
 test('practice intervals grow, and a miss starts over', () => {
   let card = practised({ move: 'e2e4', step: 0, due: 0, t: 0 }, true, 0);
   expect(card.due).toBe(86_400_000);
-  for (let i = 0; i < 9; i++) card = practised(card, true, 0);
-  expect(card.due).toBe(INTERVALS.at(-1)! * 86_400_000);
+  for (let i = 0; i < 9; i++) card = practised(card, true, card.due);
+  expect(card.step).toBe(INTERVALS.length);
+  expect(practised(card, true, card.due - 1)).toBe(card);
+  expect(practised(card, true, card.due).due - card.due).toBe(INTERVALS.at(-1)! * 86_400_000);
   expect(practised(card, false, 7)).toMatchObject({ step: 0, due: 7 });
 });
 

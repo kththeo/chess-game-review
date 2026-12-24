@@ -35,52 +35,55 @@ export function movesPlayed(stats: Stats, fen: string): { games: number; moves: 
 }
 
 // ---------- the repertoire as a tree ----------
-export interface Spot { fen: string; /** Moves from the start. */ line: string[]; /** Share of games that get here if you follow your repertoire. */ chance: number }
-export interface Walk { prepared: (Spot & { card: Card })[]; /** Common positions without an answer, most common first. */ gaps: Spot[]; /** Share of games that never reach one of the gaps. */ coverage: number }
+export interface Spot { fen: string; /** Moves from the start. */ line: string[] }
+export interface Tree { /** Every position you have an answer to. */ spots: Spot[]; /** Every saved line, played out to its last move. */ lines: string[][] }
 
-/** Follows the saved answers against everything the opponent may play. Gaps rarer than `minChance` are ignored. */
-export function walk(cards: Cards, color: Color, stats: Stats, minChance: number): Walk {
-  const prepared: Walk['prepared'] = [];
-  const gaps: Spot[] = [];
+const replyCache = new Map<string, { uci: string; fen: string }[]>();
+function replies(fen: string) {
+  let list = replyCache.get(fen);
+  if (!list) replyCache.set(fen, (list = new Chess(fen).moves({ verbose: true }).map((m) => ({ uci: m.lan, fen: m.after }))));
+  return list;
+}
+const answered = (cards: Cards, fen: string) => replies(fen).filter((r) => answer(cards, r.fen));
+
+/** Follows the saved answers from a position, against every opponent move that has one. */
+export function tree(cards: Cards, color: Color, from: string[] = []): Tree {
+  const spots: Spot[] = [];
+  const lines: string[][] = [];
   const seen = new Set<string>();
-  let mine = new Map<string, Spot>();
-  const arrive = (to: Map<string, Spot>, spot: Spot) => {
-    const k = keyOf(spot.fen);
-    const other = to.get(k);
-    // Another move order may lead here too: keep the more common one and add up the chances.
-    if (!other) to.set(k, spot);
-    else to.set(k, { ...(spot.chance > other.chance ? spot : other), chance: spot.chance + other.chance });
+  const mine = (fen: string, line: string[]) => {
+    const m = play(new Chess(fen), answer(cards, fen)?.move ?? '');
+    if (!m) return;
+    const next = [...line, m.lan];
+    // Another move order already led here: the rest is listed there.
+    if (seen.has(keyOf(fen))) return void lines.push(next);
+    seen.add(keyOf(fen));
+    spots.push({ fen, line });
+    theirs(m.after, next);
   };
-  const replies = (from: Spot): Map<string, Spot> => {
-    const to = new Map<string, Spot>();
-    const shares = new Map(movesPlayed(stats, from.fen).moves.map((m) => [m.uci, m.share]));
-    for (const m of new Chess(from.fen).moves({ verbose: true })) {
-      const chance = from.chance * (shares.get(m.lan) ?? 0);
-      if (chance >= minChance || answer(cards, m.after)) to.set(keyOf(m.after), { fen: m.after, line: [...from.line, m.lan], chance });
-    }
-    return to;
+  const theirs = (fen: string, line: string[]) => {
+    const next = answered(cards, fen);
+    if (!next.length) lines.push(line);
+    for (const r of next) mine(r.fen, [...line, r.uci]);
   };
-  const first: Spot = { fen: START, line: [], chance: 1 };
-  if (color === 'w') mine.set(keyOf(START), first);
-  else mine = replies(first);
-  while (mine.size) {
-    const next = new Map<string, Spot>();
-    for (const [k, spot] of mine) {
-      if (seen.has(k)) continue;
-      seen.add(k);
-      const card = answer(cards, spot.fen);
-      const m = card && play(new Chess(spot.fen), card.move);
-      if (!m) {
-        if (spot.chance >= minChance && new Chess(spot.fen).moves().length) gaps.push(spot);
-        continue;
-      }
-      prepared.push({ ...spot, card: card! });
-      for (const reply of replies({ fen: m.after, line: [...spot.line, m.lan], chance: spot.chance }).values()) arrive(next, reply);
-    }
-    mine = next;
-  }
-  gaps.sort((a, b) => b.chance - a.chance);
-  return { prepared, gaps, coverage: !prepared.length ? 0 : Math.max(0, 1 - gaps.reduce((n, g) => n + g.chance, 0)) };
+  const start = new Chess();
+  for (const uci of from) if (!play(start, uci)) return { spots, lines };
+  if (start.turn() === color) mine(start.fen(), from);
+  else theirs(start.fen(), from);
+  return { spots, lines: spots.length ? lines : [] };
+}
+
+/** The practice bot's move, or undefined if it has none. `anything` also allows common moves without a saved answer. */
+export function botMove(cards: Cards, stats: Stats, fen: string, avoid: Set<string>, anything: boolean, random = Math.random): string | undefined {
+  const fresh = replies(fen).filter((r) => !avoid.has(keyOf(r.fen)));
+  const shares = new Map(movesPlayed(stats, fen).moves.map((m) => [m.uci, m.share]));
+  const options = fresh.map((r) => {
+    const share = shares.get(r.uci) ?? 0;
+    if (answer(cards, r.fen)) return [r.uci, anything ? Math.max(share, 0.1) : 1] as const;
+    return [r.uci, anything && share >= 0.03 ? share : 0] as const;
+  }).filter(([, weight]) => weight);
+  let left = random() * options.reduce((n, [, weight]) => n + weight, 0);
+  return (options.find(([, weight]) => (left -= weight) < 0) ?? options.at(-1))?.[0];
 }
 
 /** Saves your moves of a line. Returns how many answers were new or changed. */
@@ -103,7 +106,9 @@ const DAY = 86_400_000;
 /** Days until the next practice after remembering a move once, twice, … in a row. */
 export const INTERVALS = [1, 3, 7, 16, 35, 90];
 
+/** Remembering a move before it is due again proves little, so that changes nothing. */
 export function practised(card: Card, remembered: boolean, now = Date.now()): Card {
+  if (remembered && card.due > now) return card;
   const step = remembered ? Math.min(card.step + 1, INTERVALS.length) : 0;
   return { ...card, step, due: remembered ? now + INTERVALS[step - 1] * DAY : now, t: now };
 }

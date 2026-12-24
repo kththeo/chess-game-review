@@ -30,8 +30,8 @@ A 45-move game on a 10-core Mac took about 10 seconds at depth 16 (the default),
 
 The Openings page builds a repertoire: one saved move for each position where it's your turn.
 
-- **Build** shows what players at a chosen rating do in each position and points to your biggest gap, the most common position you have no answer to. "Prepared" is the share of games that never reach such a gap; gaps rarer than the chosen goal are ignored.
-- **Practise** uses spaced repetition: a remembered move comes back after 1, 3, 7, 16, 35 and then 90 days, a forgotten one straight away.
+- **Repertoire** is where you play and save lines. On the opponent's turn it lists their moves with your saved answers, and below that every saved line from the position on the board.
+- **Practise** has two modes. *Play the bot*: it plays every saved line in random order while you answer; it can also play common moves you have no answer to (from the statistics, or Stockfish when those run out), so you can pick and save one. *Random positions*: one position at a time, those due first. A remembered move is due again after 1, 3, 7, 16, 35 and then 90 days, a missed one straight away.
 - **Games** checks a chess.com player's latest games (up to 60) and shows where each one left the repertoire.
 
 The logic is in `src/repertoire/model.ts`. The move statistics in `public/book/` come from rated chess.com blitz and rapid games, up to move 12, in five rating bands. To rebuild them:
