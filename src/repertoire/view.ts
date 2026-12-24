@@ -7,10 +7,10 @@ import { browserTransport, EnginePool, loadNetwork } from '../review/engine';
 import { parseGame } from '../review/game';
 import { play } from '../review/material';
 import { ep, formatLine, formatScore, lineEp } from '../review/score';
-import type { PosEval } from '../review/types';
+import type { Line, PosEval } from '../review/types';
 import { $, esc, legalDests, option } from '../ui/dom';
 import { moveSound } from '../ui/sound';
-import { answer, botMove, departure, keyOf, movesPlayed, practised, removeAnswer, saveLine, START, tree, type Spot, type Stats, type Tree } from './model';
+import { answer, botMove, departure, gaps, keyOf, movesPlayed, nextReply, practised, removeAnswer, saveLine, START, tree, type Gap, type Spot, type Stats, type Tree } from './model';
 import { onChange, repertoire, setRepertoire } from './store';
 
 interface Host { ground: Api; setEvalBar(white: number, text: string): void }
@@ -24,7 +24,7 @@ let color: Color = localStorage.getItem('openings-color') === 'b' ? 'b' : 'w';
 let band = BANDS[Number(localStorage.getItem('openings-band') ?? 1)] ? Number(localStorage.getItem('openings-band') ?? 1) : 1;
 /** Whether the bot may also play common moves without a saved answer. */
 let anything = localStorage.getItem('openings-bot') === 'anything';
-/** Where practice starts: the moves to one part of the repertoire, or none for all of it. */
+/** Where practice or building starts: the moves to one part of the repertoire, or none for all of it. */
 let root: string[] = [];
 /** Showing the alternatives to a saved move. */
 let changing = false;
@@ -37,6 +37,7 @@ const loaded = new Map<number, Stats>();
 
 const fen = () => (at ? line[at - 1].after : START);
 const cards = () => repertoire()[color];
+const here = () => line.slice(0, at).map((m) => m.lan);
 const mine = () => fen().split(' ')[1] === color;
 
 let version = 0;
@@ -48,6 +49,19 @@ function saved(from: string[] = []): Tree {
   if (!t) memo.set(key, (t = tree(cards(), color, from)));
   return t;
 }
+
+/** How common a position must be to need an answer: first one in 25 games, then rarer and rarer. */
+const LEVELS = [0.04, 0.02, 0.01, 0.005, 0.0025];
+const gapMemo = new Map<string, Gap[]>();
+function gapsAt(level: number, from: string[]): Gap[] {
+  if (!stats) return [];
+  const key = `${color} ${band} ${level} ${from.join(' ')}`;
+  let g = gapMemo.get(key);
+  if (!g) gapMemo.set(key, (g = gaps(cards(), color, stats, LEVELS[level], from)));
+  return g;
+}
+/** The first level with something left to answer, or -1. */
+const levelFor = (from: string[]) => LEVELS.findIndex((_, i) => gapsAt(i, from).length);
 
 async function loadStats() {
   const b = band;
@@ -67,21 +81,25 @@ async function loadStats() {
 // ---------- engine ----------
 let pool: Promise<EnginePool> | undefined;
 const evals = new Map<string, PosEval>();
-/** Stockfish's view of a position, or undefined if the user moved on or it could not run. */
-async function evaluate(at: string): Promise<PosEval | undefined> {
+const running = new Map<string, Promise<PosEval>>();
+/** Stockfish's view of a position, or undefined if it's no longer wanted or could not run. */
+async function evaluate(at: string, wanted = () => at === fen()): Promise<PosEval | undefined> {
   const c = new Chess(at);
   if (evals.has(at) || c.isGameOver()) return evals.get(at);
   try {
-    pool ??= loadNetwork('lite').then((wasm) => new EnginePool(1, () => browserTransport('lite', wasm)));
+    pool ??= loadNetwork('lite').then((wasm) => new EnginePool(1, () => browserTransport('lite', wasm), 3));
     // Only the position the user stays on is worth the work.
     await new Promise((r) => setTimeout(r, 150));
-    if (!active || at !== fen()) return;
-    evals.set(at, await (await pool).analyse({ startFen: at, moves: [], turn: c.turn(), depth: 16 }, true));
+    if (!active || !wanted()) return;
+    let job = running.get(at);
+    if (!job) running.set(at, (job = pool.then((p) => p.analyse({ startFen: at, moves: [], turn: c.turn(), depth: 16 }, true))));
+    evals.set(at, await job);
   } catch { pool = undefined; }
+  running.delete(at);
   return evals.get(at);
 }
 /** Whether hints may show: always while building, and in practice only where there is nothing to remember. */
-const hints = () => tab === 'build' || (tab === 'practise' && (session?.state === 'new' || session?.state === 'try'));
+const hints = () => (session ? ['new', 'try', 'check'].includes(session.state) : tab === 'build');
 async function think() {
   const at = fen();
   if (!evals.has(at) && (await evaluate(at)) && active && hints() && at === fen()) render();
@@ -91,14 +109,15 @@ function stopEngine() {
   pool = undefined;
 }
 
-// ---------- practice ----------
+// ---------- practice and guided building ----------
 interface Session {
-  kind: 'positions' | 'bot';
+  kind: 'positions' | 'bot' | 'build';
   /**
    * ask: waiting for the saved move. show: the saved move is shown and has to be played. right: it was correct.
    * wait: the bot is choosing. new: no saved answer here, the user picks one. try: the user picked one, not saved yet. end: nothing left.
+   * guess: building, the user tries a move without help. check: how good it was, and which one to save. done: all is answered.
    */
-  state: 'ask' | 'show' | 'right' | 'wait' | 'new' | 'try' | 'end';
+  state: 'ask' | 'show' | 'right' | 'wait' | 'new' | 'try' | 'end' | 'guess' | 'check' | 'done';
   asked: number;
   right: number;
   missed: Set<string>;
@@ -108,6 +127,12 @@ interface Session {
   pool: string[][];
   target: string[];
   free: boolean;
+  /** Building: moves saved in this line and in total, how rare the positions get, lines the user skipped, and whether Stockfish has looked. */
+  count: number;
+  added: number;
+  level: number;
+  skipped: Set<string>;
+  judged: boolean;
 }
 let session: Session | undefined;
 
@@ -116,7 +141,7 @@ function shuffle<T>(list: T[]): T[] {
   for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
   return out;
 }
-const begin = (kind: Session['kind']) => { session = { kind, state: 'wait', asked: 0, right: 0, missed: new Set(), queue: [], pool: [], target: [], free: false }; return session; };
+const begin = (kind: Session['kind']) => { session = { kind, state: 'wait', asked: 0, right: 0, missed: new Set(), queue: [], pool: [], target: [], free: false, count: 0, added: 0, level: 0, skipped: new Set(), judged: false }; return session; };
 
 /** Every saved position in random order, those due for practice first. */
 function startPositions() {
@@ -130,14 +155,84 @@ function nextPosition() {
   const spot = s.queue[0];
   if (!spot) { s.state = 'end'; return render(); }
   s.state = 'ask';
-  setLine(spot.line);
-  // Start one move back, so the opponent's move is seen being played.
+  arriveAt(spot.line);
+  render();
+}
+
+/** Sets up a position one move back, so the opponent's move is seen being played. */
+function arriveAt(moves: string[]) {
+  setLine(moves);
   if (at) {
     host.ground.set({ animation: { enabled: false } });
     host.ground.set({ fen: line[at - 1].before });
     host.ground.set({ animation: { enabled: true } });
   }
+}
+
+const LINE = 5;
+function startBuilding() {
+  const s = begin('build');
+  const level = levelFor(root);
+  s.level = Math.max(0, level);
+  if (level >= 0) return nextBuild();
+  // Nothing common is left here, so go on from this very position.
+  setLine(root);
+  if (!mine()) return void programReply();
+  s.state = 'guess';
   render();
+}
+
+/** Goes to the most common position that still has no answer. */
+function nextBuild() {
+  const s = session!;
+  const gap = gapsAt(s.level, root).find((g) => !s.skipped.has(keyOf(g.fen)));
+  s.count = 0;
+  s.state = gap ? 'guess' : 'done';
+  if (gap) arriveAt(gap.line);
+  render();
+}
+
+async function programReply() {
+  const s = session!;
+  const here = fen();
+  if (s.count >= LINE || new Chess(here).isGameOver()) { s.state = 'end'; return render(); }
+  s.state = 'wait';
+  render();
+  let uci = nextReply(cards(), stats ?? {}, here);
+  // Too rare for statistics: Stockfish plays instead.
+  if (!uci && !movesPlayed(stats ?? {}, here).games) uci = (await evaluate(here))?.lines[0]?.pv[0];
+  if (!active || session !== s || s.state !== 'wait' || here !== fen()) return;
+  const m = uci && play(new Chess(here), uci);
+  if (!m || answer(cards(), m.after)) { s.state = 'end'; return render(); }
+  push(m);
+  s.state = new Chess(fen()).isGameOver() ? 'end' : 'guess';
+  render();
+}
+
+/** Compares the move just tried with Stockfish's best ones. */
+async function judge() {
+  const s = session!;
+  const m = line[at - 1];
+  const wanted = () => active && session === s && s.state === 'check' && line[at - 1] === m;
+  s.judged = false;
+  render();
+  const best = await evaluate(m.before, wanted);
+  if (best && !best.lines.some((l) => l.pv[0] === m.lan)) await evaluate(m.after, wanted);
+  if (!wanted()) return;
+  s.judged = true;
+  render();
+}
+
+function pick(uci: string) {
+  const s = session!;
+  const m = play(new Chess(line[at - 1].before), uci)!;
+  at--;
+  push(m);
+  s.count++;
+  s.added++;
+  s.state = 'wait';
+  change(() => saveLine(cards(), color, [m]));
+  setTimeout(() => { if (active && session === s && s.state === 'wait' && fen() === m.after) void programReply(); }, 600);
 }
 
 /** Plays through every saved line in random order before repeating any. */
@@ -188,6 +283,7 @@ function grade(fen: string, remembered: boolean) {
 function attempt(m: Move) {
   const s = session!;
   if (s.state === 'new') { push(m); s.state = 'try'; return render(); }
+  if (s.state === 'guess') { push(m); s.state = 'check'; return void judge(); }
   const card = answer(cards(), fen());
   if (card && m.lan !== card.move) {
     if (s.state === 'ask') reveal(); else render();
@@ -295,22 +391,24 @@ function render() {
   $('#panel').innerHTML = `
     <header><div class="seg" role="group" aria-label="Your colour">${(['w', 'b'] as const).map((c) => `<button data-op="color ${c}" aria-pressed="${c === color}">${c === 'w' ? 'White' : 'Black'}</button>`).join('')}</div>
       <nav>${([['build', 'Repertoire'], ['practise', 'Practise'], ['games', 'Games']] as const).map(([t, label]) => `<button data-op="tab ${t}" aria-pressed="${t === tab}">${label}</button>`).join('')}</nav></header>
-    <div class="body openings">${problem ? `<p class="error">${problem}</p>` : ''}${tab === 'build' ? buildHtml() : tab === 'practise' ? practiseHtml() : gamesHtml()}</div>
-    ${tab === 'build' ? `<footer>
+    <div class="body openings">${problem ? `<p class="error">${problem}</p>` : ''}${tab === 'build' ? (session ? guideHtml() : buildHtml()) : tab === 'practise' ? practiseHtml() : gamesHtml()}</div>
+    ${tab === 'build' && !session ? `<footer>
       <button data-op="go start" aria-label="First move" title="First move (↑)">⏮</button><button data-op="go prev" aria-label="Previous move" title="Previous move (←)">◀</button>
       <button data-op="go next" aria-label="Next move" title="Next move (→)">▶</button><button data-op="go end" aria-label="Last move" title="Last move (↓)">⏭</button></footer>` : ''}`;
   renderBoard();
-  if (hints()) void think();
+  // While the user is trying a move, Stockfish already looks, but says nothing.
+  if (hints() || session?.state === 'guess') void think();
 }
 
 function renderBoard() {
   const c = new Chess(fen());
   const turn = c.turn() === 'w' ? 'white' : 'black';
-  const asking = tab === 'practise' && !!session && ['ask', 'show', 'new'].includes(session.state);
-  const free = tab === 'build' || asking;
+  const asking = !!session && ['ask', 'show', 'new', 'guess'].includes(session.state);
+  const exploring = tab === 'build' && !session;
+  const free = exploring || asking;
   const shapes: DrawShape[] = [];
   const card = mine() ? answer(cards(), fen()) : undefined;
-  if (card && (tab === 'build' || (asking && session!.state === 'show'))) shapes.push({ orig: card.move.slice(0, 2) as Key, dest: card.move.slice(2, 4) as Key, brush: 'green' });
+  if (card && (exploring || (asking && session!.state === 'show'))) shapes.push({ orig: card.move.slice(0, 2) as Key, dest: card.move.slice(2, 4) as Key, brush: 'green' });
   const last = at ? line[at - 1] : undefined;
   host.ground.set({
     fen: c.fen(), orientation: color === 'w' ? 'white' : 'black', turnColor: turn, check: c.isCheck(),
@@ -361,8 +459,58 @@ function linesHtml(lines: string[][]) {
     const text = from.map((m, i) => `${number(at + i) || (i ? '' : `${(at + 1) / 2}…`)}${number(at + i) || !i ? ' ' : ''}${m.san}`).join(' ');
     return `<button class="game" data-op="line ${l.join(',')}"><b>${esc(openingOf(moves) || 'Unnamed opening')}</b><small>${esc(text)}</small></button>`;
   };
-  return `<div class="saved"><div class="row"><b>${at ? `${plural(lines.length, 'saved line')} from here` : `Your ${colorName()} repertoire · ${plural(lines.length, 'line')}`}</b><button data-op="practise">${at ? 'Practise from here' : 'Practise'}</button></div>
+  return `<div class="saved"><b>${at ? `${plural(lines.length, 'saved line')} from here` : `Your ${colorName()} repertoire · ${plural(lines.length, 'line')}`}</b>
     ${lines.slice(0, SHOWN).map(row).join('')}${lines.length > SHOWN ? `<small>${lines.length - SHOWN} more. Play a move to see fewer lines.</small>` : ''}</div>`;
+}
+
+/** What Stockfish thinks of the tried move next to its own favourites. Every row can be saved. */
+function checkHtml(s: Session) {
+  const m = line[at - 1];
+  const best = evals.get(m.before);
+  const after = evals.get(m.after);
+  const options = (best?.lines ?? []).map((l) => ({ uci: l.pv[0], line: l as Line | undefined }));
+  if (!options.some((o) => o.uci === m.lan)) options.push({ uci: m.lan, line: s.judged ? after?.lines[0] : undefined });
+  const worth = (l?: Line) => (l ? lineEp(l, color) : -1);
+  const own = options.find((o) => o.uci === m.lan)!.line;
+  options.sort((a, b) => worth(b.line) - worth(a.line));
+  const loss = own && best?.lines[0] ? worth(best.lines[0]) - worth(own) : undefined;
+  const verdict = !s.judged ? `Checking ${m.san}…`
+    : loss === undefined ? `${m.san} it is`
+    : options[0].uci === m.lan ? `${m.san} is Stockfish’s top choice`
+    : loss <= 0.02 ? `${m.san} is about as good as the top choice`
+    : loss <= 0.05 ? `${m.san} is a good move`
+    : loss <= 0.1 ? `${m.san} is playable, but there is better`
+    : `${m.san} is a ${loss <= 0.2 ? 'mistake' : 'blunder'} here`;
+  // The tried move is the natural one to keep, unless it's clearly weaker.
+  const suggested = loss !== undefined && loss > 0.05 ? options[0].uci : m.lan;
+  const { moves } = movesPlayed(stats ?? {}, m.before);
+  const rows = !s.judged ? '' : options.map((o) => {
+    const st = moves.find((x) => x.uci === o.uci);
+    const san = play(new Chess(m.before), o.uci)?.san ?? o.uci;
+    const you = o.uci === m.lan;
+    return `<tr><td><button ${o.uci === suggested ? 'class="primary"' : ''} data-op="pick ${o.uci}">${esc(san)}</button></td><td>${o.line ? formatLine(o.line) : '–'}</td><td>${st ? `${Math.round(st.share * 100) || '<1'}%` : 'rare'}</td><td>${st ? `${Math.round(100 * (color === 'w' ? st.white : 1 - st.white))}%` : '–'}</td><td>${you ? '<span class="dim">You</span>' : ''}</td></tr>`;
+  }).join('');
+  return `<div class="bubble"><h2>${esc(verdict)}</h2><p>${s.judged ? 'Click the move you want to save. The program then answers it.' : 'Stockfish is looking at it.'}</p><div class="row"><button data-op="again">Try another move</button><button data-op="finish">Stop</button></div></div>
+    ${rows ? `<table class="moves-table"><thead><tr><th>Save</th><th>Stockfish</th><th>Played</th><th>You score</th><th></th></tr></thead><tbody>${rows}</tbody></table><small>Stockfish’s numbers are from White’s side: ${color === 'w' ? 'higher is better for you' : 'lower is better for you'}.</small>` : ''}`;
+}
+
+/** Guided building: the program plays the opponent, five moves per line. */
+function guideHtml() {
+  const s = session!;
+  const last = at ? line[at - 1] : undefined;
+  const left = gapsAt(s.level, root).filter((g) => !s.skipped.has(keyOf(g.fen))).length;
+  const rarer = LEVELS.findIndex((_, i) => i > s.level && gapsAt(i, root).some((g) => !s.skipped.has(keyOf(g.fen))));
+  const stop = '<button data-op="finish">Stop</button>';
+  const box = (title: string, text: string, buttons: string) => `<div class="bubble"><h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ''}<div class="row">${buttons}</div></div>`;
+  const main = s.state === 'check' ? checkHtml(s)
+    : s.state === 'guess' ? box(last ? `${color === 'w' ? 'Black' : 'White'} played ${last.san}` : 'You start', 'What would you play? Try a move on the board, then you’ll see what Stockfish thinks.', `<button data-op="skip">Skip this one</button>${stop}`)
+    : s.state === 'done' ? box('Your repertoire is filled out', `You have an answer to all the ${s.level ? 'fairly ' : ''}common moves${root.length ? ' from here' : ''}${s.skipped.size ? ', except the ones you skipped' : ''}.${rarer > 0 ? ' You can go on with rarer ones.' : ''}`, `${rarer > 0 ? `<button class="primary" data-op="rarer ${rarer}">Add rarer moves</button>` : ''}${stop}`)
+    : s.state === 'end' ? box('Line saved', left ? 'Next up is a different line.' : 'That was the last common one.', `<button class="primary" data-op="nextbuild">${left ? 'Next line' : 'Go on'}</button>${stop}`)
+    : box(last && last.color === color ? `${last.san} saved` : 'One moment…', '', stop);
+  return `${main}
+    <div><p>${esc(lineText(line.slice(0, at)))}</p><p class="dim">${esc(openingAt())}</p></div>
+    ${s.state === 'done' ? '' : `<div><p class="dim">Move ${Math.min(LINE, s.count + (s.state === 'guess' || s.state === 'check' ? 1 : 0))} of ${LINE} in this line</p><progress max="${LINE}" value="${s.count}" aria-label="Moves in this line"></progress></div>`}
+    <p class="dim">${!s.added ? '' : `${plural(s.added, 'move')} added`}${s.added && left ? ` · ${plural(left, 'common position')} left to answer` : ''}</p>`;
 }
 
 function buildHtml() {
@@ -373,13 +521,16 @@ function buildHtml() {
   const prior = at && !mine() ? line[at - 1] : undefined;
   const { lines } = unsaved.length ? { lines: [] } : saved(line.slice(0, at).map((m) => m.lan));
   const intro = !at && !saved().lines.length;
+  const level = !at && !intro ? levelFor([]) : -1;
+  const left = level < 0 ? 0 : gapsAt(level, []).length;
   return `
-    ${intro ? `<div class="bubble"><h2>Build your ${colorName()} repertoire</h2><p>${color === 'w' ? 'Play your first move on the board.' : 'Play White’s first move on the board, then your answer.'} Keep going, playing both sides, and press Save. Then go back and add your answers to the opponent’s other moves.</p></div>`
+    ${intro ? `<div class="bubble"><h2>Build your ${colorName()} repertoire</h2><p>The program plays ${color === 'w' ? 'Black' : 'White'}. You try a move first, then see what Stockfish thinks and choose which move to save. After ${LINE} moves it goes on to a different line.</p><div class="row"><button class="primary" data-op="build" ${stats ? '' : 'disabled'}>Start building</button></div><small>You can also play moves for both sides on the board and save them yourself.</small></div>`
       : line.length ? `<div class="crumbs"><button data-op="to 0">Start</button>${line.map((m, i) => `<button data-op="to ${i + 1}" aria-current="${i + 1 === at}">${number(i)}${esc(m.san)}</button>`).join('')}<div class="dim">${esc(openingAt())}</div></div>` : ''}
     ${unsaved.length ? `<div class="row"><button class="primary" data-op="save">Save ${unsaved.length === 1 ? `${esc(unsaved[0].san)} as my move` : `my ${unsaved.length} moves`}</button></div>${replaced.length ? `<small>This replaces ${esc(replaced.join(', '))}.</small>` : ''}`
       : prior ? `<div class="row"><span class="ok">✓ ${esc(prior.san)} is saved as your move</span><button data-op="remove">Remove</button></div>` : ''}
     ${card ? `<div class="row"><span>You play</span><button class="primary" data-op="play ${card.move}">${esc(cardSan ?? '')}</button><button data-op="change" aria-expanded="${changing}">Other moves</button><button data-op="remove">Remove</button></div>` : ''}
-    ${card && !changing ? '' : movesHtml()}
+    ${unsaved.length || intro ? '' : `<div class="row"><button ${at ? '' : 'class="primary"'} data-op="build" ${stats ? '' : 'disabled'}>${at ? 'Build from here' : 'Keep building'}</button>${lines.length ? `<button data-op="practise">Practise${at ? ' from here' : ''}</button>` : ''}${left ? `<small>${plural(left, 'common position')} left to answer</small>` : ''}</div>`}
+    ${intro || (card && !changing) ? '' : movesHtml()}
     ${linesHtml(lines)}
     <div class="settings plain">${bandHtml()}</div>`;
 }
@@ -405,7 +556,9 @@ function practiseHtml() {
   const stop = '<button data-op="finish">Stop</button>';
   const skip = s.kind === 'bot' ? '<button data-op="next">New line</button>' : '';
   const over = new Chess(fen()).isGameOver();
+  const none = ['', '', stop];
   const [title, text, buttons] = ({
+    guess: none, check: none, done: none,
     ask: [theirs, 'What do you play?', `<button data-op="reveal">Show me</button>${skip}${stop}`],
     show: [`Your move here is ${best}`, 'Play it on the board to go on.', skip + stop],
     right: ['Correct', `${last?.san} is your move.`, skip + stop],
@@ -455,7 +608,7 @@ function act(op: string, arg: string) {
     at -= back;
     line = line.slice(0, at);
     return change(() => removeAnswer(cards(), m.before));
-  } else if (op === 'practise') { root = line.slice(0, at).map((m) => m.lan); tab = 'practise'; }
+  } else if (op === 'practise') { root = here(); tab = 'practise'; }
   else if (op === 'all') { root = []; setLine(root); }
   else if (op === 'start') { if (arg === 'bot') { begin('bot'); return nextLine(); } return startPositions(); }
   else if (op === 'next') return nextLine();
@@ -463,7 +616,13 @@ function act(op: string, arg: string) {
   else if (op === 'reveal') return reveal();
   else if (op === 'keep') { change(() => saveLine(cards(), color, line.slice(at - 1, at))); return void botTurn(); }
   else if (op === 'retry') { at--; line = line.slice(0, at); session!.state = 'new'; }
-  else if (op === 'finish') { session = undefined; setLine(root); }
+  else if (op === 'build') { root = here(); return startBuilding(); }
+  else if (op === 'nextbuild') return nextBuild();
+  else if (op === 'rarer') { session!.level = Number(arg); return nextBuild(); }
+  else if (op === 'skip') { session!.skipped.add(keyOf(fen())); return nextBuild(); }
+  else if (op === 'pick') return pick(arg);
+  else if (op === 'again') { at--; line = line.slice(0, at); session!.state = 'guess'; }
+  else if (op === 'finish') { session = undefined; setLine(root); if (tab === 'build') root = []; }
   else if (op === 'open') {
     const g = checked!.list[Number(arg)];
     choose(g.color);
@@ -477,7 +636,7 @@ function act(op: string, arg: string) {
 export const openings = {
   init(h: Host) {
     host = h;
-    onChange(() => { version++; memo.clear(); render(); });
+    onChange(() => { version++; memo.clear(); gapMemo.clear(); render(); });
     document.addEventListener('click', (e) => {
       const b = (e.target as Element).closest<HTMLElement>('button[data-op]');
       if (active && b) { const [op, arg = ''] = b.dataset.op!.split(' '); act(op, arg); }
@@ -523,7 +682,7 @@ export const openings = {
     const c = new Chess(fen());
     const m = play(c, from + to) ?? play(c, `${from}${to}q`);
     if (!m) return render();
-    if (tab === 'practise') attempt(m); else playMove(m);
+    if (session) attempt(m); else playMove(m);
   },
-  key(where: string) { if (tab === 'build' && where !== 'flip') act('go', where); },
+  key(where: string) { if (tab === 'build' && !session && where !== 'flip') act('go', where); },
 };

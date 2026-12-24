@@ -73,6 +73,50 @@ export function tree(cards: Cards, color: Color, from: string[] = []): Tree {
   return { spots, lines: spots.length ? lines : [] };
 }
 
+/** A position still without an answer, and the share of games that get there if you follow your saved moves. */
+export interface Gap extends Spot { chance: number }
+
+/** The positions to answer next, most common first. Those rarer than `minChance` are left out. */
+export function gaps(cards: Cards, color: Color, stats: Stats, minChance: number, from: string[] = []): Gap[] {
+  const out: Gap[] = [];
+  const seen = new Set<string>();
+  const start = new Chess();
+  for (const uci of from) if (!play(start, uci)) return out;
+  let layer = new Map<string, Gap>();
+  const arrive = (to: Map<string, Gap>, spot: Gap) => {
+    // Other move orders may lead here too: keep the more common one and add up the chances.
+    const other = to.get(keyOf(spot.fen));
+    to.set(keyOf(spot.fen), other ? { ...(spot.chance > other.chance ? spot : other), chance: spot.chance + other.chance } : spot);
+  };
+  const theirs = (to: Map<string, Gap>, spot: Gap) => {
+    const shares = new Map(movesPlayed(stats, spot.fen).moves.map((m) => [m.uci, m.share]));
+    for (const r of replies(spot.fen)) {
+      const chance = spot.chance * (shares.get(r.uci) ?? 0);
+      if (chance >= minChance) arrive(to, { fen: r.fen, line: [...spot.line, r.uci], chance });
+    }
+  };
+  const first: Gap = { fen: start.fen(), line: from, chance: 1 };
+  if (start.turn() === color) arrive(layer, first); else theirs(layer, first);
+  while (layer.size) {
+    const next = new Map<string, Gap>();
+    for (const [k, spot] of layer) {
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const m = play(new Chess(spot.fen), answer(cards, spot.fen)?.move ?? '');
+      if (m) theirs(next, { fen: m.after, line: [...spot.line, m.lan], chance: spot.chance });
+      else if (replies(spot.fen).length) out.push(spot);
+    }
+    layer = next;
+  }
+  return out.sort((a, b) => b.chance - a.chance);
+}
+
+/** The most common opponent move that still needs an answer. */
+export function nextReply(cards: Cards, stats: Stats, fen: string): string | undefined {
+  const next = new Map(replies(fen).map((r) => [r.uci, r.fen]));
+  return movesPlayed(stats, fen).moves.find((m) => m.share >= 0.03 && next.has(m.uci) && !answer(cards, next.get(m.uci)!))?.uci;
+}
+
 /** The practice bot's move, or undefined if it has none. `anything` also allows common moves without a saved answer. */
 export function botMove(cards: Cards, stats: Stats, fen: string, avoid: Set<string>, anything: boolean, random = Math.random): string | undefined {
   const fresh = replies(fen).filter((r) => !avoid.has(keyOf(r.fen)));

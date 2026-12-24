@@ -148,7 +148,7 @@ progress { width: 100%; accent-color: var(--green); }
 .openings .bubble { flex: none; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .check { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
 .saved { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
-.saved .row { justify-content: space-between; } .saved .game { grid-template-columns: 1fr; }
+.saved .game { grid-template-columns: 1fr; }
 .moves-table { width: 100%; border-collapse: collapse; }
 .moves-table th { text-align: left; font-size: 12px; font-weight: 500; color: var(--dim); padding: 0 4px 2px 0; }
 .moves-table td { padding: 2px 4px 2px 0; font-variant-numeric: tabular-nums; font-size: 14px; }

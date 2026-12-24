@@ -1,6 +1,6 @@
 import { Chess } from 'chess.js';
 import { describe, expect, test } from 'vitest';
-import { answer, botMove, clean, departure, INTERVALS, keyOf, merge, movesPlayed, practised, removeAnswer, saveLine, START, tree, type Cards, type Repertoire } from '../src/repertoire/model';
+import { answer, botMove, clean, departure, gaps, INTERVALS, keyOf, merge, movesPlayed, nextReply, practised, removeAnswer, saveLine, START, tree, type Cards, type Repertoire } from '../src/repertoire/model';
 
 const moves = (pgn: string) => { const c = new Chess(); for (const san of pgn.split(' ').filter(Boolean)) c.move(san); return c.history({ verbose: true }); };
 const after = (pgn: string) => moves(pgn).at(-1)?.after ?? START;
@@ -47,6 +47,27 @@ describe('the tree of saved lines', () => {
     cards[keyOf(after('Nf3 Nf6'))] = { move: 'f3g1', step: 0, due: 0, t: 1 };
     cards[keyOf(after('Nf3 Nf6 Ng1 Ng8'))] = { move: 'g1f3', step: 0, due: 0, t: 1 };
     expect(tree(cards, 'w').spots).toHaveLength(2);
+  });
+});
+
+describe('building', () => {
+  const uci = (pgn: string) => moves(pgn).map((m) => m.lan);
+  test('starts with the first move, or as Black with the answers to it', () => {
+    expect(gaps({}, 'w', stats, 0.02).map((g) => g.line)).toEqual([[]]);
+    expect(gaps({}, 'b', stats, 0.02).map((g) => g.line)).toEqual([['e2e4'], ['d2d4']]);
+  });
+  test('goes on with the most common position without an answer', () => {
+    const g = gaps(cardsFrom('w', 'e4 e5 Nf3'), 'w', stats, 0.02);
+    expect(g.map((x) => [x.line.at(-1), Number(x.chance.toFixed(3))])).toEqual([['b8c6', 0.375], ['c7c5', 0.3], ['d7d6', 0.125]]);
+    expect(gaps(cardsFrom('w', 'e4 e5 Nf3'), 'w', stats, 0.2)).toHaveLength(2);
+  });
+  test('can stay within one opening', () => {
+    expect(gaps(cardsFrom('w', 'e4 e5 Nf3'), 'w', stats, 0.02, uci('e4 e5')).map((g) => g.line.at(-1))).toEqual(['b8c6', 'd7d6']);
+  });
+  test('the program plays the most common move that needs an answer', () => {
+    expect(nextReply({}, stats, after('e4'))).toBe('e7e5');
+    expect(nextReply(cardsFrom('w', 'e4 e5 Nf3'), stats, after('e4'))).toBe('c7c5');
+    expect(nextReply(cardsFrom('w', 'e4 e5 Nf3', 'e4 c5 Nf3'), stats, after('e4'))).toBeUndefined();
   });
 });
 

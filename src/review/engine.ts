@@ -48,7 +48,8 @@ export class EnginePool {
   private failure?: Error;
   private timers: ReturnType<typeof setTimeout>[] = [];
 
-  constructor(size: number, make: () => Transport) {
+  /** `lines` is how many of the best moves each search reports. */
+  constructor(size: number, make: () => Transport, lines = 2) {
     for (let i = 0; i < size; i++) {
       const w = { t: make(), out: { depth: 0, lines: [] } as PosEval, job: undefined as Queued | undefined };
       this.workers.push(w);
@@ -70,7 +71,7 @@ export class EnginePool {
         }
       });
       w.t.send('uci');
-      w.t.send('setoption name MultiPV value 2');
+      w.t.send(`setoption name MultiPV value ${lines}`);
       w.t.send('setoption name Hash value 32');
     }
   }

@@ -30,7 +30,7 @@ A 45-move game on a 10-core Mac took about 10 seconds at depth 16 (the default),
 
 The Openings page builds a repertoire: one saved move for each position where it's your turn.
 
-- **Repertoire** is where you play and save lines. On the opponent's turn it lists their moves with your saved answers, and below that every saved line from the position on the board.
+- **Repertoire** is where you build and save lines. *Start building* is guided: the program plays the opponent's most common move that has no answer yet, you try a move without help, and then you see it next to Stockfish's best three and pick the one to save. After five moves it goes to a different line. It starts with positions met in at least 1 in 25 games and offers rarer ones when those are answered. You can also play both sides yourself. On the opponent's turn it lists their moves with your saved answers, and below that every saved line from the position on the board.
 - **Practise** has two modes. *Play the bot*: it plays every saved line in random order while you answer; it can also play common moves you have no answer to (from the statistics, or Stockfish when those run out), so you can pick and save one. *Random positions*: one position at a time, those due first. A remembered move is due again after 1, 3, 7, 16, 35 and then 90 days, a missed one straight away.
 - **Games** checks a chess.com player's latest games (up to 60) and shows where each one left the repertoire.
 
