@@ -570,7 +570,7 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('paste', (e) => {
   const text = e.clipboardData?.getData('text') ?? '';
   const field = (e.target as Element).id;
-  if (['user', 'games-user'].includes(field) || !(isLink(text) || (field !== 'pgn' && /^\s*(\[\w+ "|1\.)/.test(text)))) return;
+  if (['user', 'games-user', 'note'].includes(field) || !(isLink(text) || (field !== 'pgn' && /^\s*(\[\w+ "|1\.)/.test(text)))) return;
   e.preventDefault();
   if (page !== 'review') location.hash = 'review';
   turnTo('review');

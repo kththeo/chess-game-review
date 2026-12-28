@@ -1,6 +1,7 @@
 import { Chess } from 'chess.js';
 import { describe, expect, test } from 'vitest';
-import { answer, botMove, clean, departure, gaps, INTERVALS, keyOf, merge, movesPlayed, nextReply, practised, removeAnswer, saveLine, START, tree, type Cards, type Repertoire } from '../src/repertoire/model';
+import { answer, botMove, clean, departure, dueStretches, gaps, habits, INTERVALS, keyOf, merge, movesKnown, movesPlayed, nextHabit, nextReply, practised, removeAnswer, saveLine, START, tree, type Cards, type Repertoire } from '../src/repertoire/model';
+import { importPgn, toPgn } from '../src/repertoire/pgn';
 
 const moves = (pgn: string) => { const c = new Chess(); for (const san of pgn.split(' ').filter(Boolean)) c.move(san); return c.history({ verbose: true }); };
 const after = (pgn: string) => moves(pgn).at(-1)?.after ?? START;
@@ -123,4 +124,124 @@ test('ignores damaged data', () => {
   expect(clean(null)).toEqual({ w: {}, b: {} });
   const ok = { move: 'e2e4', step: 0, due: 0, t: 1 };
   expect(clean({ w: { a: ok, b: { ...ok, move: '<img>' }, c: null, d: { move: 'e2e4' } }, x: 1 })).toEqual({ w: { a: ok }, b: {} });
+});
+
+describe('how much you know', () => {
+  test('adds up the chance of reaching each saved answer', () => {
+    expect(movesKnown({}, 'w', stats)).toBe(0);
+    expect(movesKnown(cardsFrom('w', 'e4'), 'w', stats)).toBe(1);
+    // 1 for e4, half the games for 1…e5, and 75% of those for 2…Nc6.
+    expect(movesKnown(cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5'), 'w', stats)).toBeCloseTo(1 + 0.5 + 0.375);
+    expect(movesKnown(cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5'), 'w', stats, ['e2e4', 'e7e5'])).toBeCloseTo(1.75);
+    expect(movesKnown(cardsFrom('b', 'e4 c5'), 'b', stats)).toBeCloseTo(0.6);
+  });
+});
+
+describe('reviewing', () => {
+  const later = (cards: Cards, pgn: string) => { cards[keyOf(after(pgn))].due = 9000; };
+  test('goes from the first due move of a line to its last', () => {
+    const cards = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5 a6 Ba4');
+    later(cards, ''); later(cards, 'e4 e5 Nf3 Nc6 Bb5 a6');
+    expect(dueStretches(cards, 'w', tree(cards, 'w').lines, 5000)).toMatchObject([{ from: 2, to: 5 }]);
+  });
+  test('asks each due move once, and nothing when none are due', () => {
+    const cards = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5', 'e4 c5 Nf3');
+    const { lines } = tree(cards, 'w');
+    expect(dueStretches(cards, 'w', lines, 5000).map((s) => [s.from, s.to])).toEqual([[0, 5], [2, 3]]);
+    expect(dueStretches(cards, 'w', lines, 500)).toEqual([]);
+  });
+});
+
+describe('what you usually play', () => {
+  const games = [...Array(3).fill('e4 e5 Bc4 Nc6 Qh5'), ...Array(2).fill('e4 e5 Nf3'), 'd4 d5'].map(moves);
+  test('is found position by position, along saved moves', () => {
+    const seen = habits(games);
+    const cards: Cards = {};
+    const skip = new Set<string>();
+    const found: string[] = [];
+    for (let m = nextHabit(cards, 'w', seen, skip); m; m = nextHabit(cards, 'w', seen, skip)) { found.push(m.san); saveLine(cards, 'w', [m]); }
+    expect(found).toEqual(['e4', 'Bc4', 'Qh5']);
+  });
+  test('saved moves win, and a move left out ends that line', () => {
+    const seen = habits(games);
+    expect(nextHabit(cardsFrom('w', 'e4 e5 Nf3'), 'w', seen, new Set())).toBeUndefined();
+    expect(nextHabit(cardsFrom('w', 'e4'), 'w', seen, new Set([keyOf(after('e4 e5'))]))).toBeUndefined();
+  });
+});
+
+describe('PGN', () => {
+  const lines = (cards: Cards, c: 'w' | 'b') => tree(cards, c).lines.map((l) => l.join(' ')).sort();
+  test('a repertoire survives being saved and loaded, notes included', () => {
+    for (const [c, ...l] of [['w', 'e4 e5 Nf3 Nc6 Bb5 a6 Ba4', 'e4 e5 Nf3 d6 d4', 'e4 c5 Nf3 d6 d4', 'e4 e6 d4 d5 Nc3'], ['b', 'e4 c5 Nf3 d6', 'e4 c5 d4 cxd4', 'd4 Nf6 c4 e6 Nc3 Bb4']] as const) {
+      const cards = cardsFrom(c, ...l);
+      const noted = keyOf(after(c === 'w' ? 'e4 e5' : 'e4'));
+      cards[noted].note = 'Fights for {d4}\nand develops';
+      const copy: Cards = {};
+      const result = importPgn(copy, c, toPgn(cards, c));
+      expect(result).toMatchObject({ kept: [], unreadable: 0, added: Object.keys(cards).length });
+      expect(lines(copy, c)).toEqual(lines(cards, c));
+      expect(copy[noted].note).toBe('Fights for d4 and develops');
+    }
+  });
+  test('writes move numbers and variations the usual way', () => {
+    expect(toPgn(cardsFrom('w', 'e4 e5 Nf3', 'e4 c5 Nc3'), 'w')).toMatch(/\n1\. e4 e5 \(1\.\.\. c5 2\. Nc3\) 2\. Nf3 \*\n$|\n1\. e4 c5 \(1\.\.\. e5 2\. Nf3\) 2\. Nc3 \*\n$/);
+  });
+  test('reads symbols, comments, nested variations and several games', () => {
+    const cards: Cards = {};
+    const r = importPgn(cards, 'w', '[Event "a"]\n\n1.e4! {[%csl Ge4] best (by test)} e5 $1 (1...c5 2.Nf3 (2.c3 d5 3.exd5) 2...d6 3.d4) 2.Nf3 Nf6 3.Bc4 Nxe4 4.0-0 1-0\n\n[Event "b"]\n\n1.e4 e6 2.d4 *');
+    expect(r).toMatchObject({ added: 7, unreadable: 0 });
+    expect(answer(cards, START)?.note).toBe('best (by test)');
+    expect(answer(cards, after('e4 e5 Nf3 Nf6 Bc4 Nxe4'))?.move).toBe('e1g1');
+    // 2.c3 is an alternative to a move already chosen, so what follows it stays out too.
+    expect(answer(cards, after('e4 c5 c3 d5'))).toBeUndefined();
+  });
+  test('keeps the answers you already have', () => {
+    const cards = cardsFrom('w', 'e4 e5 Nf3');
+    const r = importPgn(cards, 'w', '1. e4 e5 2. Nc3 Nf6 3. f4 (3. g3) *\n\n[Event "b"]\n\n1. e4 e5 2. Nc3 Nc6 3. Bc4 *');
+    expect(r).toMatchObject({ added: 0, unreadable: 0 });
+    expect(r.kept.map((k) => [k.file.san, k.yours])).toEqual([['Nc3', 'Nf3']]);
+  });
+  test('stops at a move that is not possible, but reads the rest', () => {
+    const cards: Cards = {};
+    expect(importPgn(cards, 'w', '1. e4 e5 (1... c5 2. Ke4 d6 3. d4) 2. Nf3 *')).toMatchObject({ added: 2, unreadable: 1 });
+    expect(importPgn(cards, 'w', 'hello there')).toMatchObject({ added: 0 });
+  });
+});
+
+describe('PGN files from elsewhere', () => {
+  const saved = (pgn: string, c: 'w' | 'b' = 'w') => { const cards: Cards = {}; const r = importPgn(cards, c, pgn); return { r, has: (at: string) => answer(cards, after(at))?.move }; };
+  test('a null move ends its line', () => {
+    const { r, has } = saved('1. e4 e6 2. d4 d5 (2... -- 3. e5 d5 4. Nf3) 3. Nc3 *');
+    expect(r).toMatchObject({ added: 3, unreadable: 0 });
+    expect(has('e4 e6 d4 e5')).toBeUndefined();
+    expect(has('e4 e6 d4 d5')).toBe('b1c3');
+  });
+  test('games without a blank line between them, and brackets inside comments', () => {
+    const { r, has } = saved('[Event "a"]\n\n1. e4 { see\n\n[Event "x"] } e5 2. Nf3 1-0\n[Event "b"]\n1. e4 c5 2. Nc3 *\n1. e4 e6 2. d4');
+    expect(r).toMatchObject({ added: 4, unreadable: 0 });
+    expect(has('e4 c5')).toBe('b1c3');
+    expect(has('e4 e6')).toBe('d2d4');
+  });
+  test('en passant marks are skipped, and games from other positions too', () => {
+    expect(saved('1. e4 a6 2. e5 d5 3. exd6 e.p. exd6 4. d4 *').r).toMatchObject({ added: 4, unreadable: 0 });
+    expect(saved('[FEN "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1"]\n[SetUp "1"]\n\n1. e4 *').r.added).toBe(0);
+  });
+  test('the alternative to an impossible move is read, but not alternatives to moves after it', () => {
+    expect(saved('1. e4 e5 2. Ke4 (2. Nf3 Nc6 3. Bb5) *').has('e4 e5 Nf3 Nc6')).toBe('f1b5');
+    expect(saved('1. e4 e5 2. Ke4 d6 (2... d5 3. exd5) *').r).toMatchObject({ added: 1, unreadable: 1 });
+  });
+});
+
+test('a position reached by several rare move orders counts with all of them', () => {
+  // 1.d4 Nf6 2.c4 e6 and 1.d4 e6 2.c4 Nf6 meet; each way in is a 6% chance.
+  const s = { [keyOf(START)]: '100 d2d4:100:50', [keyOf(after('d4'))]: '100 g8f6:10:50 e7e6:10:50', [keyOf(after('d4 Nf6 c4'))]: '10 e7e6:6:50', [keyOf(after('d4 e6 c4'))]: '10 g8f6:6:50' };
+  const cards = cardsFrom('w', 'd4 Nf6 c4', 'd4 e6 c4');
+  expect(gaps(cards, 'w', s, 0.1).map((g) => Number(g.chance.toFixed(2)))).toEqual([0.12]);
+  expect(gaps(cards, 'w', s, 0.13)).toEqual([]);
+});
+
+test('notes are kept while the move is, and cut to a sensible length', () => {
+  const ok = { move: 'e2e4', step: 0, due: 0, t: 1 };
+  expect(clean({ w: { a: { ...ok, note: 'x'.repeat(900) }, b: { ...ok, note: 5 } } }).w).toEqual({ a: { ...ok, note: 'x'.repeat(500) }, b: ok });
+  expect(practised({ ...ok, note: 'why' }, true, 5).note).toBe('why');
 });

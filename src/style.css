@@ -103,7 +103,7 @@ progress { width: 100%; accent-color: var(--green); }
 .wide { margin: 0 14px 10px; padding: 12px; flex: none; }
 
 .bubble { background: var(--raised); border-radius: 8px; padding: 12px; min-height: 118px; }
-.bubble button { background: #4a4743; padding: 6px 12px; } .bubble button.primary { background: #5d9948; }
+.bubble button, .bubble .file { background: #4a4743; padding: 6px 12px; } .bubble button.primary { background: #5d9948; }
 .bubble .row .dim { align-self: center; padding: 6px 0; }
 .score { margin-left: auto; font-size: 13px; background: #21201d; border-radius: 4px; padding: 2px 7px; }
 #lines { min-height: 52px; }
@@ -163,5 +163,18 @@ progress { width: 100%; accent-color: var(--green); }
 .google { display: flex; gap: 12px; align-items: center; justify-content: center; background: #fff; color: #1f1f1f; padding: 11px; }
 .google:hover { background: #eee; }
 .danger { margin-top: auto; align-self: flex-start; background: none; color: #ff9b8f; padding: 6px 0; font-weight: 500; } .danger:hover { background: none; text-decoration: underline; }
+
+.count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #5d9948; color: #fff; font-size: 12px; line-height: 18px; text-align: center; }
+.replies { display: flex; flex-direction: column; gap: 6px; }
+.reply { position: relative; overflow: hidden; padding-bottom: 11px; }
+.reply small .ok, .reply small .todo { font-weight: 600; }
+.reply i { position: absolute; left: 0; bottom: 0; height: 3px; min-width: 2px; background: #7d9fc2; }
+.note { background: #21201d; border-left: 3px solid #7d9fc2; border-radius: 0 6px 6px 0; padding: 8px 12px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#note-form { display: flex; flex-direction: column; gap: 6px; } #note-form textarea { resize: vertical; }
+.row.small { font-size: 13px; } .row.small > * { padding: 6px 10px; }
+.settings .check { justify-content: flex-start; }
+#panel header:has(.seg) { gap: 4px; padding: 12px 10px; } #panel header .seg button { padding: 4px 8px; }
+#panel header .seg + nav { gap: 0; } #panel header .seg + nav button { padding: 5px 7px; }
+.file:focus-within { outline: 2px solid #9ecbff; outline-offset: 1px; }
 
 .about { margin-top: auto; } .about a { color: inherit; }

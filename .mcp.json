@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "chess-openings": { "command": "node", "args": ["${CLAUDE_PROJECT_DIR:-.}/mcp/server.ts"] }
+  }
+}

@@ -30,16 +30,29 @@ A 45-move game on a 10-core Mac took about 10 seconds at depth 16 (the default),
 
 The Openings page builds a repertoire: one saved move for each position where it's your turn.
 
-- **Repertoire** is where you build and save lines. *Start building* is guided: the program plays the opponent's most common move that has no answer yet, you try a move without help, and then you see it next to Stockfish's best three and pick the one to save. After five moves it goes to a different line. It starts with positions met in at least 1 in 25 games and offers rarer ones when those are answered. You can also play both sides yourself. On the opponent's turn it lists their moves with your saved answers, and below that every saved line from the position on the board.
-- **Practise** has two modes. *Play the bot*: it plays every saved line in random order while you answer; it can also play common moves you have no answer to (from the statistics, or Stockfish when those run out), so you can pick and save one. *Random positions*: one position at a time, those due first. A remembered move is due again after 1, 3, 7, 16, 35 and then 90 days, a missed one straight away.
-- **Games** checks a chess.com player's latest games (up to 60) and shows where each one left the repertoire.
+- **Repertoire** is where you build. *Start building*: the program plays the opponent's most common move that has no answer yet, you try a move without help, and then you see it next to Stockfish's best three and pick the one to save. *Show me ideas* helps when you have none, *Undo* takes back the last save, and *Save good moves without asking* skips the stop when your move is good. After five moves you can play the line from memory or go on to a different one. It starts with positions met in at least 1 in 25 games and offers rarer ones when those are answered. You can also play both sides yourself.
+- The same page is a map: each move the opponent can play, how often it comes up, your answer, how many moves deep you know what follows, and what is due for review. Click one to go there, then build, review or practise from that position. You can add a note to any saved move; it shows when you forget the move.
+- **Practise** has three modes. *Review* plays your lines, but only the parts that are due. *Play the bot* plays every saved line in random order; it can also play common moves you have no answer to (from the statistics, or Stockfish when those run out), so you can try a move and save it. *Random positions* gives one position at a time, those due first. A remembered move is due again after 1, 3, 7, 16, 35 and then 90 days, a missed one straight away.
+- **Games** checks a chess.com player's latest games (up to 100) and shows where each one left the repertoire. It can also save the moves you usually play: those played at least three times in a position without an answer, if Stockfish finds them sound.
+- **PGN**: export a colour as one game with variations, for Lichess studies and other opening tools, or import such a file. Answers you already have are kept.
 
-The logic is in `src/repertoire/model.ts`. The move statistics in `public/book/` come from rated chess.com blitz and rapid games, up to move 12, in five rating bands. To rebuild them:
+Space or Enter presses the green button while building or practising. "Moves you know in an average game" adds up how likely each of your saved positions is to come up, according to the statistics.
+
+The logic is in `src/repertoire/model.ts` and `pgn.ts`, the page in `view.ts`. The move statistics in `public/book/` come from rated chess.com blitz and rapid games, up to move 12, in five rating bands. To rebuild them:
 
 ```
 node scripts/crawl-openings.mjs games.jsonl 60    # collect games for 60 minutes; stores no player names
 node scripts/build-explorer.mjs games.jsonl
 ```
+
+## Tips from an AI assistant (MCP)
+
+`mcp/server.ts` lets an AI assistant such as Claude see your repertoire and the position on your board, look up the chess.com statistics and ask Stockfish. It only reads, needs no API key and works with the local app only: while the app is open, its Openings page keeps a copy of the repertoire in `.local/openings.json`.
+
+- **Claude Code**: start `claude` in this folder and approve `chess-openings` (set up in `.mcp.json`).
+- **Claude Desktop**: Settings → Developer → Edit Config, and add under `mcpServers`: `"chess-openings": { "command": "<path to node>", "args": ["<path to this folder>/mcp/server.ts"] }`. Then restart it.
+
+Needs Node 24 or newer. Then ask, for example, "give me a hint for this position" or "which gaps should I fill first?"
 
 ## Login
 

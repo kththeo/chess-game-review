@@ -1,5 +1,5 @@
 import { Chess, type Color, type Move } from 'chess.js';
-import { play } from '../review/material';
+import { play } from '../review/material.ts';
 
 /** One saved answer: the move to play in a position, and when to practise it next. */
 export interface Card {
@@ -10,7 +10,10 @@ export interface Card {
   due: number;
   /** When it last changed. The newest version wins when two devices disagree. */
   t: number;
+  /** The user's own reminder of why this is the move. */
+  note?: string;
 }
+export const NOTE_LENGTH = 500;
 export type Cards = Record<string, Card>;
 /** The answers for each colour, by position. Opponent moves aren't stored: they follow from the positions. */
 export type Repertoire = Record<Color, Cards>;
@@ -73,15 +76,14 @@ export function tree(cards: Cards, color: Color, from: string[] = []): Tree {
   return { spots, lines: spots.length ? lines : [] };
 }
 
-/** A position still without an answer, and the share of games that get there if you follow your saved moves. */
+/** A position on your turn, and the share of games that get there if you follow your saved moves. */
 export interface Gap extends Spot { chance: number }
 
-/** The positions to answer next, most common first. Those rarer than `minChance` are left out. */
-export function gaps(cards: Cards, color: Color, stats: Stats, minChance: number, from: string[] = []): Gap[] {
-  const out: Gap[] = [];
+/** Visits every position on your turn that `keep` lets through, following your saved moves. Move orders that meet are visited once, their chances added up. */
+function walk(cards: Cards, color: Color, stats: Stats, from: string[], keep: (chance: number, fen: string) => boolean, visit: (spot: Gap, saved: Move | undefined) => void) {
   const seen = new Set<string>();
   const start = new Chess();
-  for (const uci of from) if (!play(start, uci)) return out;
+  for (const uci of from) if (!play(start, uci)) return;
   let layer = new Map<string, Gap>();
   const arrive = (to: Map<string, Gap>, spot: Gap) => {
     // Other move orders may lead here too: keep the more common one and add up the chances.
@@ -92,7 +94,7 @@ export function gaps(cards: Cards, color: Color, stats: Stats, minChance: number
     const shares = new Map(movesPlayed(stats, spot.fen).moves.map((m) => [m.uci, m.share]));
     for (const r of replies(spot.fen)) {
       const chance = spot.chance * (shares.get(r.uci) ?? 0);
-      if (chance >= minChance) arrive(to, { fen: r.fen, line: [...spot.line, r.uci], chance });
+      if (keep(chance, r.fen)) arrive(to, { fen: r.fen, line: [...spot.line, r.uci], chance });
     }
   };
   const first: Gap = { fen: start.fen(), line: from, chance: 1 };
@@ -103,12 +105,26 @@ export function gaps(cards: Cards, color: Color, stats: Stats, minChance: number
       if (seen.has(k)) continue;
       seen.add(k);
       const m = play(new Chess(spot.fen), answer(cards, spot.fen)?.move ?? '');
+      visit(spot, m);
       if (m) theirs(next, { fen: m.after, line: [...spot.line, m.lan], chance: spot.chance });
-      else if (replies(spot.fen).length) out.push(spot);
     }
     layer = next;
   }
+}
+
+/** The positions to answer next, most common first. Those rarer than `minChance` are left out. */
+export function gaps(cards: Cards, color: Color, stats: Stats, minChance: number, from: string[] = []): Gap[] {
+  const out: Gap[] = [];
+  // Rare ways into a position still count towards it, so they are only dropped when they are far too rare to matter.
+  walk(cards, color, stats, from, (chance) => chance >= minChance / 20, (spot, saved) => { if (!saved && spot.chance >= minChance && replies(spot.fen).length) out.push(spot); });
   return out.sort((a, b) => b.chance - a.chance);
+}
+
+/** How many of your moves from here on you know in an average game, before the opponent plays something you have no answer to. */
+export function movesKnown(cards: Cards, color: Color, stats: Stats, from: string[] = []): number {
+  let known = 0;
+  walk(cards, color, stats, from, (chance, fen) => chance > 0 && !!answer(cards, fen), (spot, saved) => { if (saved) known += spot.chance; });
+  return known;
 }
 
 /** The most common opponent move that still needs an answer. */
@@ -157,6 +173,32 @@ export function practised(card: Card, remembered: boolean, now = Date.now()): Ca
   return { ...card, step, due: remembered ? now + INTERVALS[step - 1] * DAY : now, t: now };
 }
 
+/** Part of a saved line to go through: from the position before move `from` up to move `to`. */
+export interface Stretch { line: string[]; from: number; to: number }
+
+/** Covers every move that is due with as few lines as is easy to find, each from its first due move to its last. Moves before `start` don't count. */
+export function dueStretches(cards: Cards, color: Color, lines: string[][], now = Date.now(), start = 0): Stretch[] {
+  const withDue = lines.map((line) => {
+    const c = new Chess();
+    const due: { ply: number; key: string }[] = [];
+    line.forEach((uci, ply) => {
+      const fen = c.fen();
+      if (ply >= start && c.turn() === color && (answer(cards, fen)?.due ?? Infinity) <= now) due.push({ ply, key: keyOf(fen) });
+      play(c, uci);
+    });
+    return { line, due };
+  }).filter((l) => l.due.length).sort((a, b) => b.due.length - a.due.length);
+  const covered = new Set<string>();
+  const out: Stretch[] = [];
+  for (const { line, due } of withDue) {
+    const left = due.filter((d) => !covered.has(d.key));
+    if (!left.length) continue;
+    left.forEach((d) => covered.add(d.key));
+    out.push({ line, from: left[0].ply, to: left.at(-1)!.ply + 1 });
+  }
+  return out;
+}
+
 // ---------- your own games ----------
 export type Departure =
   | { kind: 'forgot'; ply: number; played: string; saved: string }
@@ -175,6 +217,36 @@ export function departure(cards: Cards, color: Color, moves: Move[]): Departure 
   return undefined;
 }
 
+/** How often each move was played in each position, from one colour's games. */
+export type Habits = Map<string, Map<string, number>>;
+export function habits(games: Move[][], plies = 16): Habits {
+  const out: Habits = new Map();
+  for (const moves of games) {
+    for (const m of moves.slice(0, plies)) {
+      const at = out.get(keyOf(m.before)) ?? new Map<string, number>();
+      out.set(keyOf(m.before), at.set(m.lan, (at.get(m.lan) ?? 0) + 1));
+    }
+  }
+  return out;
+}
+
+/** The next move you usually play in a position you can reach but have no answer to. `skip` holds the positions already looked at. */
+export function nextHabit(cards: Cards, color: Color, seen: Habits, skip: Set<string>, minTimes = 3): Move | undefined {
+  const visited = new Set<string>();
+  const queue = [START];
+  for (let at = queue.shift(); at; at = queue.shift()) {
+    const key = keyOf(at);
+    if (visited.has(key)) continue;
+    visited.add(key);
+    const played = [...(seen.get(key) ?? [])].sort((a, b) => b[1] - a[1]);
+    if (turnOf(at) !== color) { queue.push(...played.flatMap(([uci]) => play(new Chess(at!), uci)?.after ?? [])); continue; }
+    const saved = answer(cards, at);
+    if (saved) { const m = play(new Chess(at), saved.move); if (m) queue.push(m.after); }
+    else if (!skip.has(key) && played[0]?.[1] >= minTimes) return play(new Chess(at), played[0][0]);
+  }
+  return undefined;
+}
+
 // ---------- combining devices ----------
 /** Joins two copies of a repertoire; for each position the most recent change wins. */
 export function merge(a: Repertoire, b: Repertoire): Repertoire {
@@ -188,7 +260,7 @@ export function clean(data: unknown): Repertoire {
   const out: Repertoire = { w: {}, b: {} };
   for (const c of ['w', 'b'] as const) {
     for (const [k, v] of Object.entries(((data as Repertoire | null)?.[c] ?? {}) as Cards)) {
-      if (v && /^([a-h][1-8]){2}[qrbn]?$|^$/.test(v.move) && [v.step, v.due, v.t].every(Number.isFinite)) out[c][k] = { move: v.move, step: v.step, due: v.due, t: v.t };
+      if (v && /^([a-h][1-8]){2}[qrbn]?$|^$/.test(v.move) && [v.step, v.due, v.t].every(Number.isFinite)) out[c][k] = { move: v.move, step: v.step, due: v.due, t: v.t, ...(typeof v.note === 'string' && v.note ? { note: v.note.slice(0, NOTE_LENGTH) } : {}) };
     }
   }
   return out;

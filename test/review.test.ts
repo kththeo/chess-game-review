@@ -11,7 +11,7 @@ import { gameRating, rapidShare } from '../src/review/rating';
 import { openingName, reviewGame, type Book } from '../src/review/review';
 import type { Game, Line, PosEval } from '../src/review/types';
 import { NOVICE, OPERA } from './games';
-import { nodeTransport } from './node-engine';
+import { nodeTransport } from '../server/node-engine';
 
 const START = new Chess().fen();
 const move = (san: string, fen = START) => new Chess(fen).move(san);
