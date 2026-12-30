@@ -11,7 +11,7 @@ import { ChessComGames, fromText, isLink, summarize, type GameSummary } from './
 import { accuracy, phases, type Phase } from './review/accuracy';
 import { browserTransport, EnginePool, loadNetwork } from './review/engine';
 import { explain, headline, LABEL, sanLine } from './review/explain';
-import { makeNode, parseGame } from './review/game';
+import { isFen, makeNode, parseGame } from './review/game';
 import { balance, play } from './review/material';
 import { evaluate, openingName, reviewGame, reviewNode, type Book } from './review/review';
 import { gameRating } from './review/rating';
@@ -19,7 +19,7 @@ import { ep, formatLine, formatScore } from './review/score';
 import { CLASSES, type Game, type MoveClass, type Node } from './review/types';
 import { DEPTHS, ENGINES, loadSettings, parseKey, reviewKey, storeSettings, workerCount, WORKERS } from './settings';
 import { account } from './account';
-import { departure, START } from './repertoire/model';
+import { bestDeparture, START } from './repertoire/model';
 import { repertoire } from './repertoire/store';
 import { openings } from './repertoire/view';
 import { $, esc, legalDests, option } from './ui/dom';
@@ -59,6 +59,10 @@ let page: Page = 'review';
 
 const path = (): Node[] => (side ? [...game!.nodes.slice(0, side.base + 1), ...side.nodes.slice(0, side.at)] : game!.nodes.slice(0, ply + 1));
 const current = (): Node => path().at(-1)!;
+/** A FEN: one position and no moves, so there is no report or graph. */
+const isPosition = () => game!.nodes.length === 1;
+/** Whether the open game has been analysed. */
+const reviewed = () => !!game && (isPosition() ? !!game.nodes[0].eval : !!game.nodes.at(-1)!.review);
 /** A retry attempt that didn't work: the answer must stay hidden. */
 const failedTry = () => !!side && retry !== undefined && side.at === 1 && !!current().review && !OK_CLASSES.includes(current().review!.cls);
 
@@ -96,10 +100,10 @@ function showImport(error = '') {
     <header><h1>Game Review</h1></header>
     <div class="body import">
       <form id="pgn-form">
-        <label for="pgn">Paste a chess.com game link</label>
+        <label for="pgn">Paste a chess.com game link or a FEN</label>
         <textarea id="pgn" rows="3" spellcheck="false" placeholder="https://www.chess.com/game/live/…"></textarea>
-        <small>Lichess links and PGNs work too.</small>
-        <div class="row"><button class="primary">Review game</button><label class="file">Open file<input type="file" id="file" accept=".pgn,.txt" /></label></div>
+        <small>Lichess links and PGNs work too. For several positions, put one FEN on each line.</small>
+        <div class="row"><button class="primary">Review</button><label class="file">Open file<input type="file" id="file" accept=".pgn,.fen,.txt" /></label></div>
       </form>
       <p class="error" role="alert">${esc(error)}</p>
       <form id="user-form">
@@ -120,7 +124,7 @@ function showImport(error = '') {
 
 const gameButton = (g: GameSummary, attr: string) => `
     <button class="game" ${attr}>
-      <span><b>${esc(g.white)}</b> vs <b>${esc(g.black)}</b></span><span class="res">${esc(g.result)}</span><small>${esc(g.detail)}</small>
+      ${g.toMove ? `<span><b>Position</b>, ${g.toMove} to move</span><span class="res"></span>` : `<span><b>${esc(g.white)}</b> vs <b>${esc(g.black)}</b></span><span class="res">${esc(g.result)}</span>`}<small>${esc(g.detail)}</small>
     </button>`;
 
 function renderFound() {
@@ -187,7 +191,8 @@ async function open(g: GameSummary) {
   game = parsed;
   side = retry = undefined;
   ply = game.nodes.length - 1;
-  tab = 'report';
+  tab = isPosition() ? 'moves' : 'report';
+  if (isPosition()) orientation = turnOf(game.nodes[0]) === 'w' ? 'white' : 'black';
   $('#panel').innerHTML = `
     <header><h1>Analysing…</h1><button data-new class="new">New game</button></header>
     <div class="body progress"><progress max="1" value="0"></progress><p>Starting Stockfish</p></div>`;
@@ -355,11 +360,10 @@ function renderReview() {
   if (page !== 'review') return;
   $('#panel').innerHTML = `
     <header><button data-new class="new" title="Review another game">New game</button>
-      <nav><button data-tab="report" aria-pressed="${tab === 'report'}">Report</button><button data-tab="moves" aria-pressed="${tab === 'moves'}">Moves</button></nav></header>
+      ${isPosition() ? '' : `<nav><button data-tab="report" aria-pressed="${tab === 'report'}">Report</button><button data-tab="moves" aria-pressed="${tab === 'moves'}">Moves</button></nav>`}</header>
     <div class="body">${tab === 'report' ? reportHtml() : '<div id="coach"></div><div id="lines"></div><div id="moves"></div>'}</div>
     ${tab === 'report' ? '<button class="primary wide" data-start>Start review</button>' : ''}
-    ${whoseHtml()}
-    ${graphHtml()}
+    ${isPosition() ? '' : whoseHtml() + graphHtml()}
     <footer>
       <button data-go="start" aria-label="First move" title="First move (↑)">⏮</button><button data-go="prev" aria-label="Previous move" title="Previous move (←)">◀</button>
       <button data-go="next" aria-label="Next move" title="Next move (→)">▶</button><button data-go="end" aria-label="Last move" title="Last move (↓)">⏭</button>
@@ -382,7 +386,7 @@ function renderPosition() {
     const box = $('#moves');
     if (active) box.scrollTop = active.offsetTop - box.offsetTop - box.clientHeight / 2;
   }
-  $('#cursor').style.left = `${(100 * (side ? side.base : ply)) / (game!.nodes.length - 1)}%`;
+  if (!isPosition()) $('#cursor').style.left = `${(100 * (side ? side.base : ply)) / (game!.nodes.length - 1)}%`;
 }
 
 function reportHtml() {
@@ -401,8 +405,8 @@ function reportHtml() {
     : 'Game rating: estimated from the moves alone, because this game has no player ratings. Very rough, often 400 points off or more.';
   const opening = openingName(g.nodes);
   const ending = h.Termination && !/^normal$/i.test(h.Termination) ? h.Termination : (h.Result ?? '*').replace('1/2-1/2', '½-½');
-  const left = whose === 'both' || g.startFen !== START ? undefined : departure(repertoire()[whose], whose, g.nodes.slice(1).map((n) => n.move!));
-  const leftText = !left ? '' : left.kind === 'forgot' ? `Your repertoire says ${left.saved} on move ${Math.floor(left.ply / 2) + 1}, but you played ${left.played}.` : `You followed your repertoire until move ${Math.floor(left.ply / 2) + 1}.`;
+  const left = whose === 'both' || g.startFen !== START ? undefined : bestDeparture(repertoire(), whose, g.nodes.slice(1).map((n) => n.move!));
+  const leftText = !left ? '' : left.kind === 'forgot' ? `${left.named ? `“${left.named.name}”` : 'Your repertoire'} says ${left.saved} on move ${Math.floor(left.ply / 2) + 1}, but you played ${left.played}.` : `You followed ${left.named ? `“${left.named.name}”` : 'your repertoire'} until move ${Math.floor(left.ply / 2) + 1}.`;
   return `
     <table class="report">
       <thead><tr><th></th><td>${esc(playerName(h, 'White'))}</td><td></td><td>${esc(playerName(h, 'Black'))}</td></tr></thead>
@@ -425,13 +429,18 @@ function coachHtml() {
   const n = current();
   const p = path();
   if (retry !== undefined && !side) return `<div class="bubble"><h2>Find a better move for ${turnOf(n) === 'w' ? 'White' : 'Black'}</h2><p>${esc(headline(game!.nodes[retry]))}. Play your move on the board.</p><div class="row"><button data-solution>Show solution</button><button data-leave>Cancel</button></div></div>`;
+  if (isPosition() && !n.move) {
+    const turn = turnOf(n) === 'w' ? 'White' : 'Black';
+    const over = n.over === 'checkmate' ? `Checkmate. ${turn === 'White' ? 'Black' : 'White'} has won.` : n.over ? 'The game is over: a draw.' : '';
+    return `<div class="bubble"><h2>${over ? 'Final position' : `${turn} to move`}<span class="score">${formatScore(n.eval, turnOf(n))}</span></h2><p>${over || 'The best moves are below. Play a move on the board, for either side, to see how good it is.'}</p></div>`;
+  }
   if (!n.move) return `<div class="bubble"><h2>Starting position</h2><p>Step through the game with the arrow keys. You can also try your own moves on the board.</p>${nextKeyButton()}</div>`;
   if (!n.review) return '<div class="bubble"><h2>Thinking…</h2></div>';
   const r = n.review;
   const buttons: string[] = [];
   if (side) {
     if (failedTry()) buttons.push('<button class="primary" data-again>Try again</button>', '<button data-solution>Show solution</button>');
-    buttons.push(`<button data-leave>Back to game</button>`);
+    buttons.push(`<button data-leave>Back to ${isPosition() ? 'position' : 'game'}</button>`);
   } else {
     if (RETRY_CLASSES.includes(r.cls)) buttons.push('<button data-retry>Retry</button>');
     if (r.best && r.best !== n.move.lan) buttons.push('<button data-best>Show best</button>');
@@ -526,7 +535,7 @@ function go(where: string) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if ((page === 'review' ? !game?.nodes.at(-1)?.review : page !== 'openings') || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).matches('input, textarea, select')) return;
+  if ((page === 'review' ? !reviewed() : page !== 'openings') || e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).matches('input, textarea, select')) return;
   const where = { ArrowLeft: 'prev', ArrowRight: 'next', ArrowUp: 'start', ArrowDown: 'end', f: 'flip' }[e.key];
   if (!where) return;
   e.preventDefault();
@@ -565,26 +574,31 @@ document.addEventListener('change', async (e) => {
   if (t.id === 'file' && t.files?.[0]) void loadText(await t.files[0].text());
 });
 
-// Pasting a link starts the review straight away, on any screen. So does a PGN, except in the
+// Pasting a link or a FEN starts the review straight away, on any screen. So does a PGN, except in the
 // text box, where the user may still want to edit it.
 document.addEventListener('paste', (e) => {
   const text = e.clipboardData?.getData('text') ?? '';
   const field = (e.target as Element).id;
-  if (['user', 'games-user', 'note'].includes(field) || !(isLink(text) || (field !== 'pgn' && /^\s*(\[\w+ "|1\.)/.test(text)))) return;
+  if (['user', 'games-user', 'note'].includes(field) || !(isLink(text) || isFen(text) || (field !== 'pgn' && /^\s*(\[\w+ "|1\.)/.test(text)))) return;
   e.preventDefault();
+  review(text);
+});
+
+/** Opens the Review page with a link, PGN or FEN. */
+function review(text: string) {
   if (page !== 'review') location.hash = 'review';
   turnTo('review');
   if (!$('#pgn')) showImport();
   $<HTMLTextAreaElement>('#pgn').value = text.trim();
   void loadText(text);
-});
+}
 
 // ---------- pages ----------
 function turnTo(next: Page) {
   document.querySelectorAll('#site a').forEach((a) => a.toggleAttribute('aria-current', a.getAttribute('href') === `#${next}`));
   if (next === page) return;
   // A finished review stays open in the background; an unfinished one is stopped.
-  const finished = !!game?.nodes.at(-1)?.review;
+  const finished = reviewed();
   if (page === 'review' && !finished) { session++; closePool(); game = undefined; }
   ({ openings, account, review: undefined })[page]?.hide();
   page = next;
@@ -598,7 +612,25 @@ const fromHash = (): Page => (location.hash === '#openings' ? 'openings' : locat
 addEventListener('hashchange', () => turnTo(fromHash()));
 
 showImport();
-openings.init({ ground, setEvalBar });
+openings.init({ ground, setEvalBar, review });
+// http://localhost:5173/?opponents=1800-2200#openings sets the level of the opening statistics.
+const level = new URLSearchParams(location.search).get('opponents');
+if (level) {
+  openings.setBand(level);
+  history.replaceState(null, '', location.pathname + location.hash);
+}
+// http://localhost:5173/?import=<name>#openings adds the repertoires in .local/<name>.pgn.
+const file = new URLSearchParams(location.search).get('import');
+if (file && !HOSTED) {
+  history.replaceState(null, '', location.pathname + location.hash);
+  void fetch(`/api/openings/${encodeURIComponent(file)}.pgn`).then(async (r) => {
+    if (!r.ok) return alert(`There is no file ${file}.pgn in the .local folder.`);
+    const text = await r.text();
+    location.hash = 'openings';
+    turnTo('openings');
+    openings.add(text);
+  });
+}
 void account.init(() => { location.hash = 'account'; });
 turnTo(fromHash());
 // http://localhost:5173/?game=<link> opens a game directly.

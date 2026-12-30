@@ -31,7 +31,7 @@ export function browserTransport(file: string, wasmUrl: string): Transport {
   };
 }
 
-export interface Job { startFen: string; moves: string[]; turn: 'w' | 'b'; depth: number }
+export interface Job { startFen: string; moves: string[]; turn: 'w' | 'b'; depth: number; /** The most milliseconds to spend, if someone is waiting. */ time?: number }
 interface Queued extends Job { resolve(e: PosEval): void; reject(e: Error): void }
 
 export function parseInfo(line: string, turn: 'w' | 'b'): { depth: number; pvIndex: number; line: Line } | undefined {
@@ -108,7 +108,39 @@ export class EnginePool {
       w.t.send('ucinewgame');
       w.t.send(`position fen ${job.startFen}${job.moves.length ? ` moves ${job.moves.join(' ')}` : ''}`);
       // The time limit only matters in rare positions where the search explodes.
-      w.t.send(`go depth ${job.depth} movetime ${job.depth > 20 ? 180000 : 20000}`);
+      w.t.send(`go depth ${job.depth} movetime ${job.time ?? (job.depth > 20 ? 180000 : 20000)}`);
     }
   }
+}
+
+/** An engine that plays one game at about the given rating, by making human-sized mistakes. */
+export class Opponent {
+  private t: Transport;
+  private failure?: Error;
+  private waiting?: { resolve(uci: string): void; reject(e: Error): void };
+
+  /** `elo` is on Stockfish's own scale, from 1320 up. */
+  constructor(t: Transport, elo: number) {
+    this.t = t;
+    t.onError((e) => this.fail(e));
+    t.onLine((line) => {
+      const move = /^bestmove (\S+)/.exec(line)?.[1];
+      if (move) { this.waiting?.resolve(move); this.waiting = undefined; }
+    });
+    for (const c of ['uci', 'setoption name UCI_LimitStrength value true', `setoption name UCI_Elo value ${elo}`, 'ucinewgame']) t.send(c);
+  }
+
+  /** Its move after these ones, played from the starting position. */
+  move(moves: string[]): Promise<string> {
+    if (this.failure) return Promise.reject(this.failure);
+    return new Promise((resolve, reject) => {
+      this.waiting = { resolve, reject };
+      this.t.send(`position startpos${moves.length ? ` moves ${moves.join(' ')}` : ''}`);
+      this.t.send('go movetime 300');
+    });
+  }
+
+  close() { this.fail(new Error('Engine closed')); this.t.close(); }
+
+  private fail(e: Error) { this.failure = e; this.waiting?.reject(e); this.waiting = undefined; }
 }

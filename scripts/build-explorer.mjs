@@ -1,5 +1,6 @@
 // Turns crawled games (scripts/crawl-openings.mjs) into public/book/<band>.json.
 // Usage: node scripts/build-explorer.mjs <games.jsonl>
+// Only the bands found in the file are written; the others stay as they are.
 // Output: { "<position>": "<games> <move>:<games>:<White's score in %> …" }, most played move first.
 import fs from 'node:fs';
 import readline from 'node:readline';

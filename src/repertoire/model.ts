@@ -5,9 +5,15 @@ import { play } from '../review/material.ts';
 export interface Card {
   /** Empty when the answer was removed; kept so the removal reaches other devices too. */
   move: string;
-  /** How many times in a row it was remembered, up to the last interval. */
+  /** On how many days in a row it was remembered. */
   step: number;
   due: number;
+  /** How well it is remembered, see learn.ts: stability in days, difficulty, when it was first and last practised, and on how many days it was missed. All missing while it is new. */
+  s?: number;
+  d?: number;
+  first?: number;
+  last?: number;
+  lapses?: number;
   /** When it last changed. The newest version wins when two devices disagree. */
   t: number;
   /** The user's own reminder of why this is the move. */
@@ -15,8 +21,28 @@ export interface Card {
 }
 export const NOTE_LENGTH = 500;
 export type Cards = Record<string, Card>;
-/** The answers for each colour, by position. Opponent moves aren't stored: they follow from the positions. */
-export type Repertoire = Record<Color, Cards>;
+/** A repertoire of its own next to the main ones, such as one gambit. */
+export interface Named {
+  id: string;
+  name: string;
+  color: Color;
+  /** The moves it starts after, or none if it covers everything. Your own moves among them are saved too. */
+  start: string[];
+  /** What the opening is about, in the user's words. */
+  about: string;
+  cards: Cards;
+  /** When its name, description or existence last changed. */
+  t: number;
+  /** Deleted; kept so the removal reaches other devices too. */
+  gone?: true;
+}
+export const NAME_LENGTH = 60;
+export const ABOUT_LENGTH = 1000;
+/** The main answers for each colour, by position, and the repertoires with a name. Opponent moves aren't stored: they follow from the positions. */
+export type Repertoire = Record<Color, Cards> & { named: Record<string, Named> };
+export const empty = (): Repertoire => ({ w: {}, b: {}, named: {} });
+/** The named repertoires of one colour, oldest first. */
+export const namedOf = (rep: Repertoire, color: Color) => Object.values(rep.named).filter((n) => !n.gone && n.color === color);
 
 /** A position by what matters for play, so different move orders meet in the same entry. */
 export const keyOf = (fen: string) => fen.split(' ').slice(0, 4).join(' ');
@@ -120,12 +146,16 @@ export function gaps(cards: Cards, color: Color, stats: Stats, minChance: number
   return out.sort((a, b) => b.chance - a.chance);
 }
 
-/** How many of your moves from here on you know in an average game, before the opponent plays something you have no answer to. */
-export function movesKnown(cards: Cards, color: Color, stats: Stats, from: string[] = []): number {
-  let known = 0;
-  walk(cards, color, stats, from, (chance, fen) => chance > 0 && !!answer(cards, fen), (spot, saved) => { if (saved) known += spot.chance; });
-  return known;
+/** The share of games that reach each position with a saved answer, by position. */
+export function reachOf(cards: Cards, color: Color, stats: Stats, from: string[] = []): Map<string, number> {
+  const out = new Map<string, number>();
+  walk(cards, color, stats, from, (chance, fen) => chance > 0 && !!answer(cards, fen), (spot, saved) => { if (saved) out.set(keyOf(spot.fen), spot.chance); });
+  return out;
 }
+
+/** How many of your moves from here on you know in an average game, before the opponent plays something you have no answer to. */
+export const movesKnown = (cards: Cards, color: Color, stats: Stats, from: string[] = []): number =>
+  [...reachOf(cards, color, stats, from).values()].reduce((sum, chance) => sum + chance, 0);
 
 /** The most common opponent move that still needs an answer. */
 export function nextReply(cards: Cards, stats: Stats, fen: string): string | undefined {
@@ -161,44 +191,6 @@ export function removeAnswer(cards: Cards, fen: string, now = Date.now()) {
   cards[keyOf(fen)] = { move: '', step: 0, due: 0, t: now };
 }
 
-// ---------- spaced repetition ----------
-const DAY = 86_400_000;
-/** Days until the next practice after remembering a move once, twice, … in a row. */
-export const INTERVALS = [1, 3, 7, 16, 35, 90];
-
-/** Remembering a move before it is due again proves little, so that changes nothing. */
-export function practised(card: Card, remembered: boolean, now = Date.now()): Card {
-  if (remembered && card.due > now) return card;
-  const step = remembered ? Math.min(card.step + 1, INTERVALS.length) : 0;
-  return { ...card, step, due: remembered ? now + INTERVALS[step - 1] * DAY : now, t: now };
-}
-
-/** Part of a saved line to go through: from the position before move `from` up to move `to`. */
-export interface Stretch { line: string[]; from: number; to: number }
-
-/** Covers every move that is due with as few lines as is easy to find, each from its first due move to its last. Moves before `start` don't count. */
-export function dueStretches(cards: Cards, color: Color, lines: string[][], now = Date.now(), start = 0): Stretch[] {
-  const withDue = lines.map((line) => {
-    const c = new Chess();
-    const due: { ply: number; key: string }[] = [];
-    line.forEach((uci, ply) => {
-      const fen = c.fen();
-      if (ply >= start && c.turn() === color && (answer(cards, fen)?.due ?? Infinity) <= now) due.push({ ply, key: keyOf(fen) });
-      play(c, uci);
-    });
-    return { line, due };
-  }).filter((l) => l.due.length).sort((a, b) => b.due.length - a.due.length);
-  const covered = new Set<string>();
-  const out: Stretch[] = [];
-  for (const { line, due } of withDue) {
-    const left = due.filter((d) => !covered.has(d.key));
-    if (!left.length) continue;
-    left.forEach((d) => covered.add(d.key));
-    out.push({ line, from: left[0].ply, to: left.at(-1)!.ply + 1 });
-  }
-  return out;
-}
-
 // ---------- your own games ----------
 export type Departure =
   | { kind: 'forgot'; ply: number; played: string; saved: string }
@@ -215,6 +207,21 @@ export function departure(cards: Cards, color: Color, moves: Move[]): Departure 
     if (card.move !== m.lan) return { kind: 'forgot', ply, played: m.san, saved: play(new Chess(m.before), card.move)?.san ?? card.move };
   }
   return undefined;
+}
+
+/** Compares a game with the repertoire that fits it best: the one it followed the longest. Undefined if it never left that one. */
+export function bestDeparture(rep: Repertoire, color: Color, moves: Move[]): (Departure & { named?: Named }) | undefined {
+  let best: (Departure & { named?: Named }) | undefined;
+  const first = moves.find((m) => m.color === color);
+  for (const named of [undefined, ...namedOf(rep, color)]) {
+    const cards = named?.cards ?? rep[color];
+    if (!first || !answer(cards, first.before)) continue;
+    const d = departure(cards, color, moves);
+    if (!d) return undefined;
+    // At the same move, a saved answer says more than a missing one.
+    if (!best || d.ply > best.ply || (d.ply === best.ply && d.kind === 'forgot' && best.kind !== 'forgot')) best = named ? { ...d, named } : d;
+  }
+  return best;
 }
 
 /** How often each move was played in each position, from one colour's games. */
@@ -248,20 +255,48 @@ export function nextHabit(cards: Cards, color: Color, seen: Habits, skip: Set<st
 }
 
 // ---------- combining devices ----------
-/** Joins two copies of a repertoire; for each position the most recent change wins. */
+const newest = (a: Cards, b: Cards): Cards => {
+  const out = { ...a };
+  for (const [k, card] of Object.entries(b)) if (!(out[k]?.t >= card.t)) out[k] = card;
+  return out;
+};
+
+/** Joins two copies of the repertoires; for each position the most recent change wins. */
 export function merge(a: Repertoire, b: Repertoire): Repertoire {
-  const out: Repertoire = { w: { ...a.w }, b: { ...a.b } };
-  for (const c of ['w', 'b'] as const) for (const [k, card] of Object.entries(b[c] ?? {})) if (!(out[c][k]?.t >= card.t)) out[c][k] = card;
+  const named = { ...a.named };
+  for (const [id, theirs] of Object.entries(b.named)) {
+    const ours = named[id];
+    if (!ours) { named[id] = theirs; continue; }
+    const last = ours.t >= theirs.t ? ours : theirs;
+    named[id] = { ...last, cards: last.gone ? {} : newest(ours.cards, theirs.cards) };
+  }
+  return { w: newest(a.w, b.w), b: newest(a.b, b.b), named };
+}
+
+const PROGRESS = ['s', 'd', 'first', 'last', 'lapses'] as const;
+const MOVE = /^([a-h][1-8]){2}[qrbn]?$/;
+function cleanCards(data: unknown): Cards {
+  const out: Cards = {};
+  for (const [k, v] of Object.entries((data ?? {}) as Cards)) {
+    if (v && (v.move === '' || MOVE.test(v.move)) && [v.step, v.due, v.t].every(Number.isFinite)) out[k] = {
+      move: v.move, step: v.step, due: v.due, t: v.t,
+      ...Object.fromEntries(PROGRESS.filter((p) => Number.isFinite(v[p]) && v[p]! > 0).map((p) => [p, v[p]])),
+      ...(typeof v.note === 'string' && v.note ? { note: v.note.slice(0, NOTE_LENGTH) } : {}),
+    };
+  }
   return out;
 }
 
 /** Accepts only well-formed data, since it may come from another device or an older version. */
 export function clean(data: unknown): Repertoire {
-  const out: Repertoire = { w: {}, b: {} };
-  for (const c of ['w', 'b'] as const) {
-    for (const [k, v] of Object.entries(((data as Repertoire | null)?.[c] ?? {}) as Cards)) {
-      if (v && /^([a-h][1-8]){2}[qrbn]?$|^$/.test(v.move) && [v.step, v.due, v.t].every(Number.isFinite)) out[c][k] = { move: v.move, step: v.step, due: v.due, t: v.t, ...(typeof v.note === 'string' && v.note ? { note: v.note.slice(0, NOTE_LENGTH) } : {}) };
-    }
+  const from = data as Partial<Repertoire> | null;
+  const out: Repertoire = { w: cleanCards(from?.w), b: cleanCards(from?.b), named: {} };
+  for (const [id, n] of Object.entries((from?.named ?? {}) as Record<string, Partial<Named> | null>)) {
+    if (!n || !/^[a-z]\w{0,40}$/.test(id) || typeof n.name !== 'string' || !(n.color === 'w' || n.color === 'b') || !Number.isFinite(n.t)) continue;
+    const start: string[] = [];
+    const c = new Chess();
+    for (const uci of Array.isArray(n.start) ? n.start : []) { if (!play(c, String(uci))) break; start.push(String(uci)); }
+    out.named[id] = { id, name: n.name.slice(0, NAME_LENGTH), color: n.color, start, about: String(n.about ?? '').slice(0, ABOUT_LENGTH), cards: n.gone ? {} : cleanCards(n.cards), t: n.t!, ...(n.gone ? { gone: true } : {}) };
   }
   return out;
 }

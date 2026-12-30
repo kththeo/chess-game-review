@@ -1,21 +1,28 @@
 import { api, fetchByLink, parseLink } from './chesscom';
-import { splitPgn } from './review/game';
+import { fenPgn, isFen, splitPgn } from './review/game';
 
-export interface GameSummary { pgn: string; white: string; black: string; result: string; detail: string }
+export interface GameSummary {
+  pgn: string; white: string; black: string; result: string; detail: string;
+  /** Set for a position without moves: whose turn it is. */
+  toMove?: 'White' | 'Black';
+}
 
 const tag = (pgn: string, name: string) => new RegExp(`^\\[${name} "(.*)"\\]`, 'm').exec(pgn)?.[1];
 
 export function summarize(pgn: string, detail?: string): GameSummary {
   const name = (side: 'White' | 'Black') => `${tag(pgn, side)?.replace(/^\?$/, side) ?? side}${/^\d+$/.test(tag(pgn, `${side}Elo`) ?? '') ? ` (${tag(pgn, `${side}Elo`)})` : ''}`;
-  return { pgn, white: name('White'), black: name('Black'), result: (tag(pgn, 'Result') ?? '*').replace('1/2-1/2', '½-½'), detail: detail ?? tag(pgn, 'UTCDate') ?? tag(pgn, 'Date') ?? '' };
+  const fen = tag(pgn, 'FEN');
+  const toMove = fen && /^[\s*]*$/.test(pgn.replace(/^\[.*\]\s*$/gm, '')) ? (fen.split(' ')[1] === 'b' ? 'Black' : 'White') : undefined;
+  return { toMove, pgn, white: name('White'), black: name('Black'), result: (tag(pgn, 'Result') ?? '*').replace('1/2-1/2', '½-½'), detail: detail ?? tag(pgn, 'UTCDate') ?? tag(pgn, 'Date') ?? '' };
 }
 
 export const isLink = (text: string) => /^(https?:\/\/)?([\w-]+\.)?(chess\.com|lichess\.org)\/\S+$/i.test(text.trim());
 
-/** Accepts a chess.com or Lichess game link, or one or more PGNs. */
+/** Accepts a chess.com or Lichess game link, one or more PGNs, or FENs with one on each line. */
 export async function fromText(text: string): Promise<GameSummary[]> {
   const t = text.trim();
-  if (!t) throw new Error('Paste a game link or a PGN first.');
+  if (!t) throw new Error('Paste a game link, a PGN or a FEN first.');
+  if (isFen(t)) return t.split(/\s*\n\s*/).map((fen) => summarize(fenPgn(fen), fen));
   const chesscom = parseLink(t);
   if (chesscom) return [summarize(await fetchByLink(chesscom))];
   const lichess = /^(?:https?:\/\/)?lichess\.org\/(?:game\/)?(\w{8})(?:\w{4})?(?:[/?#].*)?$/.exec(t);

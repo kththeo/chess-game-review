@@ -1,7 +1,8 @@
 import { Chess } from 'chess.js';
 import { describe, expect, test } from 'vitest';
-import { answer, botMove, clean, departure, dueStretches, gaps, habits, INTERVALS, keyOf, merge, movesKnown, movesPlayed, nextHabit, nextReply, practised, removeAnswer, saveLine, START, tree, type Cards, type Repertoire } from '../src/repertoire/model';
-import { importPgn, toPgn } from '../src/repertoire/pgn';
+import { answer, bestDeparture, botMove, clean, departure, gaps, habits, keyOf, merge, movesKnown, movesPlayed, namedOf, nextHabit, nextReply, removeAnswer, saveLine, START, tree, type Cards, type Named, type Repertoire } from '../src/repertoire/model';
+import { booksOf, credit, dayStart, dueStretches, isDue, isNew, learnedToday, lessons, levelOf, LONGEST, mixedUp, practised } from '../src/repertoire/learn';
+import { importPgn, namedIn, replaceCards, toPgn } from '../src/repertoire/pgn';
 
 const moves = (pgn: string) => { const c = new Chess(); for (const san of pgn.split(' ').filter(Boolean)) c.move(san); return c.history({ verbose: true }); };
 const after = (pgn: string) => moves(pgn).at(-1)?.after ?? START;
@@ -91,14 +92,79 @@ test('saving a line keeps progress on moves that were already known', () => {
   expect(answer(cards, after('e4 e5'))?.move).toBe('b1c3');
 });
 
-test('practice intervals grow, and a miss starts over', () => {
-  let card = practised({ move: 'e2e4', step: 0, due: 0, t: 0 }, true, 0);
-  expect(card.due).toBe(86_400_000);
-  for (let i = 0; i < 9; i++) card = practised(card, true, card.due);
-  expect(card.step).toBe(INTERVALS.length);
-  expect(practised(card, true, card.due - 1)).toBe(card);
-  expect(practised(card, true, card.due).due - card.due).toBe(INTERVALS.at(-1)! * 86_400_000);
-  expect(practised(card, false, 7)).toMatchObject({ step: 0, due: 7 });
+/** The same moves, as if practised once before. */
+const met = (cards: Cards): Cards => Object.fromEntries(Object.entries(cards).map(([k, c]) => [k, { ...c, s: 1, d: 5, first: 1, last: 1 }]));
+const noon = (day: number) => new Date(2026, 0, day, 12).getTime();
+const fresh = { move: 'e2e4', step: 0, due: 0, t: 0 };
+const daysAhead = (card: { due: number }, now: number) => Math.round((card.due - dayStart(now)) / 86_400_000);
+/** Remembers a card every time it is due, and gives the days in between. */
+const intervals = (card: Parameters<typeof practised>[0], now: number, times: number) => Array.from({ length: times }, () => { card = practised(card, true, now); const days = daysAhead(card, now); now = card.due + 3_600_000 * 8; return days; });
+
+describe('when to practise a move', () => {
+  test('intervals grow, faster for a move found without help', () => {
+    const known = intervals(fresh, noon(1), 5);
+    const taught = intervals(practised(fresh, false, noon(1)), noon(1), 5);
+    expect(known[0]).toBe(2);
+    expect(taught[0]).toBe(1);
+    for (const list of [known, taught]) for (let i = 1; i < 5; i++) expect(list[i]).toBeGreaterThan(list[i - 1]);
+    known.forEach((days, i) => expect(days).toBeGreaterThan(taught[i]));
+    expect(intervals(fresh, noon(1), 12).at(-1)).toBe(LONGEST);
+  });
+  test('a miss brings it back today, then tomorrow, and it recovers', () => {
+    let card = practised(fresh, true, noon(1));
+    card = practised(card, true, noon(3));
+    const before = card.s!;
+    card = practised(card, false, noon(12));
+    expect(card).toMatchObject({ step: 0, due: noon(12), lapses: 1 });
+    expect(card.s).toBeLessThan(before);
+    expect(practised(card, false, noon(12) + 60_000)).toBe(card);
+    expect(daysAhead(practised(card, true, noon(12) + 60_000), noon(12))).toBeLessThanOrEqual(2);
+  });
+  test('right twice on one day counts once', () => {
+    const card = practised(fresh, true, noon(1));
+    expect(practised(card, true, noon(1) + 60_000)).toBe(card);
+  });
+  test('is due the whole day, and a late night belongs to the day before', () => {
+    const card = practised(practised(fresh, false, noon(1)), true, new Date(2026, 0, 2, 1).getTime());
+    expect(card.due).toBe(new Date(2026, 0, 2, 4).getTime());
+    expect(isDue(card, new Date(2026, 0, 2, 7).getTime())).toBe(true);
+  });
+  test('a saved move is new, not due, and older progress carries over', () => {
+    expect([isNew(fresh), isDue(fresh, noon(1)), levelOf(fresh)]).toEqual([true, false, 'new']);
+    const old = { ...fresh, step: 3, due: noon(8) };
+    expect([isNew(old), isDue(old, noon(7)), isDue(old, noon(9)), levelOf(old)]).toEqual([false, false, true, 'learning']);
+    expect(daysAhead(practised(old, true, noon(8)), noon(8))).toBeGreaterThan(7);
+    expect(levelOf({ ...old, step: 5 })).toBe('known');
+  });
+});
+
+describe('what to learn next', () => {
+  const s = { ...stats, [keyOf(after('e4 c5 Nf3'))]: '100 d7d6:100:50' };
+  const cards = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5', 'e4 e5 Nf3 d6 d4', 'e4 c5 Nf3 d6 d4');
+  const text = (list: { line: string[]; from: number; to: number }[]) => list.map((l) => [l.line.length, l.from, l.to, l.line.at(-1)]);
+  test('the most common line first, then branches once what leads there is taught', () => {
+    expect(text(lessons(cards, 'w', s, [], 10, 3))).toEqual([[5, 0, 5, 'f1b5'], [5, 2, 5, 'd2d4'], [5, 4, 5, 'd2d4']]);
+  });
+  test('stops at the number asked for', () => {
+    expect(text(lessons(cards, 'w', s, [], 2))).toEqual([[3, 0, 3, 'g1f3']]);
+    expect(lessons(cards, 'w', s, [], 0)).toEqual([]);
+  });
+  test('leaves out moves already practised, and works without statistics', () => {
+    const some = { ...cards, [keyOf(START)]: practised(cards[keyOf(START)], true, noon(1)) };
+    expect(lessons(some, 'w', {}, [], 100).flatMap((l) => l.to - l.from).length).toBe(3);
+    expect(lessons(some, 'w', s, [], 1)[0].from).toBe(2);
+  });
+});
+
+test('finds the similar position a wrong move belongs to', () => {
+  const cards = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5', 'e4 e5 Nf3 d6 d4');
+  const { spots } = tree(cards, 'w');
+  const at = after('e4 e5 Nf3 d6');
+  expect(mixedUp(cards, spots, at, 'f1b5')).toBeUndefined();
+  const key = keyOf(after('e4 e5 Nf3 Nc6'));
+  cards[key] = practised(cards[key], true, noon(1));
+  expect(mixedUp(cards, spots, at, 'f1b5')?.line).toEqual(moves('e4 e5 Nf3 Nc6').map((m) => m.lan));
+  expect(mixedUp(cards, spots, at, 'f1c4')).toBeUndefined();
 });
 
 test('finds where a game left the repertoire', () => {
@@ -110,8 +176,8 @@ test('finds where a game left the repertoire', () => {
 });
 
 test('two devices: the newest change wins, including removals', () => {
-  const a: Repertoire = { w: cardsFrom('w', 'e4 e5 Nf3'), b: {} };
-  const b: Repertoire = { w: { ...a.w }, b: cardsFrom('b', 'e4 c5') };
+  const a: Repertoire = { w: cardsFrom('w', 'e4 e5 Nf3'), b: {}, named: {} };
+  const b: Repertoire = { w: { ...a.w }, b: cardsFrom('b', 'e4 c5'), named: {} };
   removeAnswer(b.w, after('e4 e5'), 2000);
   for (const m of [merge(a, b), merge(b, a)]) {
     expect(answer(m.w, after('e4 e5'))).toBeUndefined();
@@ -121,9 +187,9 @@ test('two devices: the newest change wins, including removals', () => {
 });
 
 test('ignores damaged data', () => {
-  expect(clean(null)).toEqual({ w: {}, b: {} });
+  expect(clean(null)).toEqual({ w: {}, b: {}, named: {} });
   const ok = { move: 'e2e4', step: 0, due: 0, t: 1 };
-  expect(clean({ w: { a: ok, b: { ...ok, move: '<img>' }, c: null, d: { move: 'e2e4' } }, x: 1 })).toEqual({ w: { a: ok }, b: {} });
+  expect(clean({ w: { a: ok, b: { ...ok, move: '<img>' }, c: null, d: { move: 'e2e4' } }, x: 1 })).toEqual({ w: { a: ok }, b: {}, named: {} });
 });
 
 describe('how much you know', () => {
@@ -142,10 +208,10 @@ describe('reviewing', () => {
   test('goes from the first due move of a line to its last', () => {
     const cards = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5 a6 Ba4');
     later(cards, ''); later(cards, 'e4 e5 Nf3 Nc6 Bb5 a6');
-    expect(dueStretches(cards, 'w', tree(cards, 'w').lines, 5000)).toMatchObject([{ from: 2, to: 5 }]);
+    expect(dueStretches(met(cards), 'w', tree(cards, 'w').lines, 5000)).toMatchObject([{ from: 2, to: 5 }]);
   });
   test('asks each due move once, and nothing when none are due', () => {
-    const cards = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5', 'e4 c5 Nf3');
+    const cards = met(cardsFrom('w', 'e4 e5 Nf3 Nc6 Bb5', 'e4 c5 Nf3'));
     const { lines } = tree(cards, 'w');
     expect(dueStretches(cards, 'w', lines, 5000).map((s) => [s.from, s.to])).toEqual([[0, 5], [2, 3]]);
     expect(dueStretches(cards, 'w', lines, 500)).toEqual([]);
@@ -244,4 +310,87 @@ test('notes are kept while the move is, and cut to a sensible length', () => {
   const ok = { move: 'e2e4', step: 0, due: 0, t: 1 };
   expect(clean({ w: { a: { ...ok, note: 'x'.repeat(900) }, b: { ...ok, note: 5 } } }).w).toEqual({ a: { ...ok, note: 'x'.repeat(500) }, b: ok });
   expect(practised({ ...ok, note: 'why' }, true, 5).note).toBe('why');
+});
+
+test('progress survives storage, and nonsense in it does not', () => {
+  const card = practised({ move: 'e2e4', step: 0, due: 0, t: 1 }, false, 5000);
+  expect(clean({ w: { a: card } }).w).toEqual({ a: card });
+  expect(clean({ w: { a: { ...card, s: 'x', d: -1 } } }).w.a).toEqual({ move: 'e2e4', step: 0, due: 5000, t: 5000, first: 5000, last: 5000 });
+});
+
+describe('repertoires with a name', () => {
+  const named = (id: string, color: 'w' | 'b', start: string, ...lines: string[]): Named => ({ id, name: id, color, start: moves(start).map((m) => m.lan), about: '', cards: cardsFrom(color, start, ...lines), t: 1 });
+  const rep = (...list: Named[]): Repertoire => ({ w: cardsFrom('w', 'd4 d5 c4'), b: {}, named: Object.fromEntries(list.map((n) => [n.id, n])) });
+  const king = named('king', 'w', 'e4 e5 f4', 'e4 e5 f4 exf4 Nf3');
+  const morra = named('morra', 'w', 'e4 c5 d4', 'e4 c5 d4 cxd4 c3');
+
+  test('practising a move counts wherever the same move is saved', () => {
+    const r = rep(king, morra);
+    r.w = cardsFrom('w', 'd4 d5');
+    const key = keyOf(START);
+    expect(booksOf(r).map((b) => b.color + b.id)).toEqual(['w', 'wking', 'wmorra', 'b']);
+    credit(r, 'w', key, practised(king.cards[key], true, noon(1)));
+    expect([r.named.king.cards[key], r.named.morra.cards[key], r.w[key]].map(isNew)).toEqual([false, false, true]);
+    expect([learnedToday(r, noon(1)), learnedToday(r, noon(2))]).toEqual([1, 0]);
+  });
+  test('building stays after its first moves', () => {
+    const s = { ...stats, [keyOf(after('e4 e5 f4'))]: '100 e5f4:60:50 d7d5:40:50' };
+    expect(gaps(king.cards, 'w', s, 0.02, king.start).map((g) => g.line.at(-1))).toEqual(['d7d5']);
+  });
+  test('a game is compared with the one it fits best', () => {
+    const r = rep(king, morra);
+    expect(bestDeparture(r, 'w', moves('e4 c5 d4 cxd4 Nf3'))).toMatchObject({ kind: 'forgot', ply: 4, saved: 'c3', named: { id: 'morra' } });
+    expect(bestDeparture(r, 'w', moves('e4 e5 f4 exf4 Nf3 g5'))).toBeUndefined();
+    expect(bestDeparture(r, 'w', moves('d4 Nf6'))?.named).toBeUndefined();
+    // The King's Gambit has nothing against 1...c5, the Smith-Morra does.
+    expect(bestDeparture(r, 'w', moves('e4 c5 Nf3'))).toMatchObject({ kind: 'forgot', saved: 'd4', named: { id: 'morra' } });
+    expect(bestDeparture(r, 'b', moves('e4 c5'))).toBeUndefined();
+  });
+  test('two devices keep each other’s, and a deleted one stays deleted', () => {
+    const other = { ...king, name: 'Renamed', t: 5, cards: { ...king.cards } };
+    removeAnswer(other.cards, after('e4 e5 f4 exf4'), 2000);
+    for (const m of [merge(rep(king), rep(other, morra)), merge(rep(other, morra), rep(king))]) {
+      expect(Object.keys(m.named).sort()).toEqual(['king', 'morra']);
+      expect(m.named.king.name).toBe('Renamed');
+      expect(answer(m.named.king.cards, after('e4 e5 f4 exf4'))).toBeUndefined();
+      expect(answer(m.named.king.cards, after('e4 e5'))?.move).toBe('f2f4');
+    }
+    const gone = rep({ ...king, cards: {}, gone: true, t: 9 });
+    expect(namedOf(merge(rep(other), gone), 'w')).toEqual([]);
+    expect(namedOf(merge(gone, rep(other)), 'w')).toEqual([]);
+  });
+  test('survives saving, without damaged parts', () => {
+    expect(clean(JSON.parse(JSON.stringify(rep(king, morra))))).toEqual(rep(king, morra));
+    expect(clean({ named: { king: { ...king, start: ['e2e4', 'e2e4', 'x'] }, '1': king, a: null, b: { ...king, color: 'x' } } }).named).toEqual({ king: { ...king, start: ['e2e4'] } });
+  });
+  test('a file can hold several, in as many games as it likes', () => {
+    const file = `${toPgn(king.cards, 'w', { ...king, name: 'King "x" Gambit', about: 'Open the\nf-file.' })}\n${toPgn(morra.cards, 'w', morra)}\n[Event "more"]\n[Repertoire "morra"]\n[Orientation "White"]\n\n1. e4 c5 2. d4 e6 3. d5 *\n`;
+    const [a, b, ...rest] = namedIn(file);
+    expect(rest).toEqual([]);
+    expect(a).toMatchObject({ name: "King 'x' Gambit", color: 'w', start: king.start, about: 'Open the f-file.' });
+    const cards: Cards = {};
+    importPgn(cards, 'w', b.text);
+    expect(answer(cards, after('e4 c5 d4 e6'))?.move).toBe('d4d5');
+    expect(answer(cards, after('e4 c5 d4 cxd4'))?.move).toBe('c2c3');
+    expect(answer(cards, after('e4 e5'))).toBeUndefined();
+    expect(namedIn(toPgn(king.cards, 'w'))).toEqual([]);
+  });
+  test('a file can take the place of a repertoire', () => {
+    const file = '[Repertoire "x"]\n[Replace "Yes"]\n\n1. e4 e5 2. Nf3 {New note.} Nc6 3. Bb5 *\n';
+    const [part] = namedIn(file);
+    expect(part.replace).toBe(true);
+    expect(namedIn(file.replace('Yes', 'No'))[0].replace).toBe(false);
+    const old = cardsFrom('w', 'e4 e5 Nf3 Nc6 Bc4', 'e4 c5 c3');
+    const learned = (pgn: string) => { const k = keyOf(after(pgn)); old[k] = { ...old[k], s: 5, note: 'Mine.' }; };
+    learned(''); learned('e4 e5'); learned('e4 e5 Nf3 Nc6');
+    const next: Cards = {};
+    importPgn(next, 'w', part.text, 2000);
+    const out = replaceCards(old, next, 2000);
+    expect(answer(out, START)).toBe(old[keyOf(START)]);
+    expect(answer(out, after('e4 e5'))).toMatchObject({ move: 'g1f3', s: 5, note: 'New note.', t: 2000 });
+    expect(answer(out, after('e4 e5 Nf3 Nc6'))).toEqual({ move: 'f1b5', step: 0, due: 2000, t: 2000 });
+    expect(answer(out, after('e4 c5'))).toBeUndefined();
+    // The removal wins over the old copy on another device.
+    expect(out[keyOf(after('e4 c5'))]).toMatchObject({ move: '', t: 2000 });
+  });
 });

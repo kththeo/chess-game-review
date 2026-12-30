@@ -22,12 +22,13 @@ serveStdio(() => {
   }, async () => reply(describeBoard(readState())));
   server.registerTool('get_repertoire', {
     title: 'See the repertoire', annotations,
-    description: 'All saved lines for one colour with opening names, and the most common positions that still have no answer.',
+    description: 'All saved lines of one repertoire with opening names, and the most common positions that still have no answer.',
     inputSchema: z.object({
       color: z.enum(['white', 'black']).optional().describe('Leave out for the colour the user has open.'),
+      name: z.string().max(60).optional().describe('One of the user’s named repertoires of that colour, or empty for the main one. Leave out for the one they have open.'),
       from: z.string().max(2000).optional().describe('Only lines that start with these moves, such as "1. e4 c5".'),
     }),
-  }, async ({ color, from }) => reply(describeRepertoire(readState(), color && (color === 'white' ? 'w' : 'b'), from)));
+  }, async ({ color, name, from }) => reply(describeRepertoire(readState(), color && (color === 'white' ? 'w' : 'b'), from, name)));
   server.registerTool('explore_position', {
     title: 'Look up a position', annotations, inputSchema: z.object({ moves }),
     description: 'Any opening position: name, how often chess.com players at the user’s level choose each move, how it scores for the user’s colour, and the saved answers. Fast; no engine.',

@@ -164,6 +164,10 @@ progress { width: 100%; accent-color: var(--green); }
 .google:hover { background: #eee; }
 .danger { margin-top: auto; align-self: flex-start; background: none; color: #ff9b8f; padding: 6px 0; font-weight: 500; } .danger:hover { background: none; text-decoration: underline; }
 
+.bubble > select { width: 100%; } .bubble .row label { display: flex; align-items: center; gap: 8px; font-size: 14px; } .bubble .row select { padding: 5px 8px; }
+.levels { display: flex; gap: 2px; height: 10px; border-radius: 5px; overflow: hidden; } .levels i { flex-basis: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 14px; } .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
+i.known { background: #81b64c; } i.learning { background: #e0b050; } i.new { background: #6b6762; }
 .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #5d9948; color: #fff; font-size: 12px; line-height: 18px; text-align: center; }
 .replies { display: flex; flex-direction: column; gap: 6px; }
 .reply { position: relative; overflow: hidden; padding-bottom: 11px; }
@@ -171,6 +175,8 @@ progress { width: 100%; accent-color: var(--green); }
 .reply i { position: absolute; left: 0; bottom: 0; height: 3px; min-width: 2px; background: #7d9fc2; }
 .note { background: #21201d; border-left: 3px solid #7d9fc2; border-radius: 0 6px 6px 0; padding: 8px 12px; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #note-form { display: flex; flex-direction: column; gap: 6px; } #note-form textarea { resize: vertical; }
+.books select { flex: 1; min-width: 150px; padding: 7px 8px; } .books button { padding: 7px 11px; }
+#book-form textarea { resize: vertical; } #book-form .danger { margin-top: 4px; padding: 6px 0; background: none; }
 .row.small { font-size: 13px; } .row.small > * { padding: 6px 10px; }
 .settings .check { justify-content: flex-start; }
 #panel header:has(.seg) { gap: 4px; padding: 12px 10px; } #panel header .seg button { padding: 4px 8px; }

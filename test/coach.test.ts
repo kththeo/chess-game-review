@@ -3,7 +3,7 @@ import { describe as position, describeBoard, describeRepertoire, parseMoves, ty
 import { saveLine } from '../src/repertoire/model';
 
 const state = (mode = 'explore', moves: string[] = []): State => {
-  const s: State = { repertoire: { w: {}, b: {} }, savedAt: Date.now(), board: { open: true, color: 'w', band: 1, moves, mode } };
+  const s: State = { repertoire: { w: {}, b: {}, named: {} }, savedAt: Date.now(), board: { open: true, color: 'w', book: '', band: 1, moves, mode } };
   for (const l of ['e4 e5 Nf3', 'e4 c5 Nf3 d6 d4']) saveLine(s.repertoire.w, 'w', parseMoves(l));
   return s;
 };
@@ -29,4 +29,16 @@ test('lists saved lines, whole or from one position', () => {
   expect(describeRepertoire(state())).toContain('4 saved moves in 2 lines');
   expect(describeRepertoire(state(), 'w', '1. e4 c5')).toContain('2 saved moves in 1 line');
   expect(describeRepertoire(state(), 'b')).toBe('Nothing is saved for Black yet.');
+});
+
+test('knows the named repertoires', () => {
+  const s = state();
+  s.repertoire.named.k = { id: 'k', name: 'King’s Gambit', color: 'w', start: ['e2e4', 'e7e5', 'f2f4'], about: '', cards: {}, t: 1 };
+  saveLine(s.repertoire.named.k.cards, 'w', parseMoves('e4 e5 f4 exf4 Nf3'));
+  expect(describeRepertoire(s)).toContain('Other White repertoires: King’s Gambit.');
+  expect(describeRepertoire(s, 'w', '', 'king’s gambit')).toContain('White repertoire “King’s Gambit”: 1 saved moves in 1 line');
+  expect(() => describeRepertoire(s, 'w', '', 'x')).toThrow('There is: the main one, King’s Gambit.');
+  s.board.book = 'k';
+  expect(position(s, 'e4 e5')).toContain('Saved move here: f4');
+  expect(describeRepertoire(s, 'w', '', '')).toContain('4 saved moves in 2 lines');
 });

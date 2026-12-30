@@ -1,12 +1,23 @@
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 
 /** Where the local app keeps a copy of the Openings page for the MCP server (mcp/server.ts) to read. */
 export const STATE_FILE = process.env.OPENINGS_FILE ?? fileURLToPath(new URL('../.local/openings.json', import.meta.url));
 const LIMIT = 5_000_000;
+
+/** Repertoire files in .local, for http://localhost:5173/?import=<name>. */
+function send(req: IncomingMessage, res: ServerResponse): boolean {
+  const name = /^\/([\w-]+\.pgn)$/.exec(req.url ?? '')?.[1];
+  if (req.method !== 'GET' || !name) return false;
+  try {
+    const text = fs.readFileSync(join(dirname(STATE_FILE), name));
+    res.writeHead(200, { 'Content-Type': 'application/x-chess-pgn; charset=utf-8' }).end(text);
+  } catch { res.writeHead(404).end(); }
+  return true;
+}
 
 async function save(req: IncomingMessage, res: ServerResponse) {
   // Only this app's own page may write here, not other websites open in the browser.
@@ -32,6 +43,6 @@ async function save(req: IncomingMessage, res: ServerResponse) {
 
 export const openingsState = (): Plugin => ({
   name: 'openings-state',
-  configureServer: (s) => void s.middlewares.use('/api/openings', (q, r) => void save(q, r)),
-  configurePreviewServer: (s) => void s.middlewares.use('/api/openings', (q, r) => void save(q, r)),
+  configureServer: (s) => void s.middlewares.use('/api/openings', (q, r) => void (send(q, r) || save(q, r))),
+  configurePreviewServer: (s) => void s.middlewares.use('/api/openings', (q, r) => void (send(q, r) || save(q, r))),
 });

@@ -1,6 +1,6 @@
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { SUPABASE_KEY, SUPABASE_URL } from './config';
-import { clean, merge, type Repertoire } from './repertoire/model';
+import { clean, empty, merge, type Cards, type Repertoire } from './repertoire/model';
 import { onChange, repertoire, setRepertoire } from './repertoire/store';
 import { $, esc } from './ui/dom';
 
@@ -10,7 +10,6 @@ export const loginReady = !!(SUPABASE_URL && SUPABASE_KEY);
 const SESSION = 'account';
 /** Whose repertoire is in this browser, so two people sharing a computer don't get each other's moves. */
 const OWNER = 'repertoire-owner';
-const EMPTY: Repertoire = { w: {}, b: {} };
 
 let client: Promise<SupabaseClient> | undefined;
 let user: User | undefined;
@@ -48,7 +47,7 @@ async function syncOnce(): Promise<boolean> {
     if (user?.id !== me.id) return false;
     const saved = clean(data?.data);
     const owner = localStorage.getItem(OWNER);
-    const here = owner && owner !== me.id ? EMPTY : repertoire();
+    const here = owner && owner !== me.id ? empty() : repertoire();
     const joined = merge(here, saved);
     localStorage.setItem(OWNER, me.id);
     if (!same(joined, repertoire())) setRepertoire(joined, false);
@@ -65,10 +64,9 @@ async function syncOnce(): Promise<boolean> {
 }
 
 function same(a: Repertoire, b: Repertoire) {
-  return (['w', 'b'] as const).every((c) => {
-    const [x, y] = [Object.entries(a[c]), b[c]];
-    return x.length === Object.keys(y).length && x.every(([k, v]) => y[k]?.t === v.t && y[k].move === v.move);
-  });
+  const cards = (x: Cards, y: Cards) => Object.keys(x).length === Object.keys(y).length && Object.entries(x).every(([k, v]) => y[k]?.t === v.t && y[k].move === v.move);
+  const named = Object.values(a.named);
+  return cards(a.w, b.w) && cards(a.b, b.b) && named.length === Object.keys(b.named).length && named.every((n) => { const o = b.named[n.id]; return o?.t === n.t && cards(n.cards, o.cards); });
 }
 
 // ---------- logging in and out ----------
@@ -81,7 +79,7 @@ async function login() {
 function forget() {
   user = undefined;
   localStorage.removeItem(OWNER);
-  setRepertoire(EMPTY, false);
+  setRepertoire(empty(), false);
 }
 
 async function logout() {

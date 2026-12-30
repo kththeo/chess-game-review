@@ -1,8 +1,10 @@
 // Collects the opening moves of rated chess.com games for scripts/build-explorer.mjs.
-// Usage: node scripts/crawl-openings.mjs <output.jsonl> [minutes]
+// Usage: node scripts/crawl-openings.mjs <output.jsonl> [minutes] [1800-2200]
+// Collects the five main rating bands, or only 1800-2200 when that is given.
 // Uses chess.com's documented API, one request at a time. Player names are never written down.
 import fs from 'node:fs';
-const [out, minutes = '30'] = process.argv.slice(2);
+const [out, minutes = '30', only] = process.argv.slice(2);
+if (only && only !== '1800-2200') throw new Error('The only extra range is 1800-2200.');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function get(path) {
   try {
@@ -11,8 +13,10 @@ async function get(path) {
     return r.ok ? await r.json() : undefined;
   } catch { return undefined; }
 }
-export const BANDS = [0, 800, 1200, 1600, 2000];
-const band = (rating) => BANDS.findLastIndex((b) => rating >= b);
+// The position in this list is the number of the file in public/book/.
+const BANDS = [[0, 800], [800, 1200], [1200, 1600], [1600, 2000], [2000, Infinity], [1800, 2200]];
+const wanted = only ? [5] : [0, 1, 2, 3, 4];
+const band = (rating) => wanted.find((i) => rating >= BANDS[i][0] && rating < BANDS[i][1]);
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w';
 const PER_PLAYER = 40; // so one busy player doesn't decide what is popular
 const PLIES = 24;
@@ -21,16 +25,16 @@ const queue = BANDS.map(() => []);
 const seen = new Set();
 const ids = new Set();
 const count = BANDS.map(() => 0);
-const add = (name, rating) => { const k = name.toLowerCase(); if (!seen.has(k)) { seen.add(k); queue[band(rating)].push(k); } };
+const add = (name, b) => { const k = name.toLowerCase(); if (b !== undefined && queue[b].length < 3000 && !seen.has(k)) { seen.add(k); queue[b].push(k); } };
 const pick = (list) => list.splice(Math.floor(Math.random() * list.length), 1)[0];
 
 for (const c of ['US', 'IN', 'GB', 'SE', 'BR', 'DE']) {
   const names = (await get(`country/${c}/players`))?.players ?? [];
-  for (let i = 0; i < 40 && names.length; i++) add(pick(names), 0);
+  for (let i = 0; i < 40 && names.length; i++) add(pick(names), only ? undefined : 0);
 }
 for (const t of ['CM', 'NM']) {
   const names = (await get(`titled/${t}`))?.players ?? [];
-  for (let i = 0; i < 40 && names.length; i++) add(pick(names), 2000);
+  for (let i = 0; i < 40 && names.length; i++) add(pick(names), only ? 5 : 4);
 }
 
 const end = Date.now() + Number(minutes) * 60000;
@@ -49,12 +53,12 @@ while (Date.now() < end) {
     if (g.initial_setup && !g.initial_setup.startsWith(START)) continue;
     const [w, l] = [g.white.rating, g.black.rating];
     if (Math.abs(w - l) > 400) continue;
-    if (queue[band(w)].length < 3000) add(g.white.username, w);
-    if (queue[band(l)].length < 3000) add(g.black.username, l);
-    if (took >= PER_PLAYER || ids.has(g.uuid)) continue;
+    add(g.white.username, band(w));
+    add(g.black.username, band(l));
+    const k = band((w + l) / 2);
+    if (k === undefined || took >= PER_PLAYER || ids.has(g.uuid)) continue;
     took++;
     ids.add(g.uuid);
-    const k = band((w + l) / 2);
     count[k]++;
     const score = g.white.result === 'win' ? 2 : g.black.result === 'win' ? 0 : 1;
     fs.appendFileSync(out, `${JSON.stringify([k, score, g.tcn.slice(0, PLIES * 2)])}\n`);

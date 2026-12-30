@@ -1,11 +1,14 @@
 import { Chess, type Color, type Move } from 'chess.js';
 import { play } from '../review/material';
-import { answer, keyOf, NOTE_LENGTH, saveLine, START, tree, type Cards } from './model';
+import { ABOUT_LENGTH, answer, keyOf, NAME_LENGTH, NOTE_LENGTH, removeAnswer, saveLine, START, tree, type Cards, type Named } from './model';
 
 interface Branch { move?: Move; next: Map<string, Branch> }
 
-/** The whole repertoire of one colour as a single PGN game with variations, which Lichess studies and other opening tools can read. */
-export function toPgn(cards: Cards, color: Color): string {
+/** A PGN header can't hold quotes or line breaks. */
+const header = (tag: string, value: string) => `[${tag} "${value.replace(/["\\]/g, "'").replace(/\s+/g, ' ').trim()}"]\n`;
+
+/** A whole repertoire as a single PGN game with variations, which Lichess studies and other opening tools can read. One with a name can be read back as such. */
+export function toPgn(cards: Cards, color: Color, named?: Pick<Named, 'name' | 'start' | 'about'>): string {
   const root: Branch = { next: new Map() };
   for (const line of tree(cards, color).lines) {
     let at = root;
@@ -42,7 +45,48 @@ export function toPgn(cards: Cards, color: Color): string {
   follow(root, true);
   const text = out.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')');
   const name = color === 'w' ? 'White' : 'Black';
-  return `[Event "${name} repertoire"]\n[Site "?"]\n[Date "????.??.??"]\n[Round "?"]\n[White "?"]\n[Black "?"]\n[Result "*"]\n[Orientation "${name}"]\n\n${text} *\n`;
+  const c = new Chess();
+  const start = (named?.start ?? []).map((uci) => play(c, uci)!.san).join(' ');
+  const own = named ? `${header('Repertoire', named.name)}${start && header('Start', start)}${named.about && header('About', named.about)}` : '';
+  return `${header('Event', named?.name ?? `${name} repertoire`)}[Site "?"]\n[Date "????.??.??"]\n[Round "?"]\n[White "?"]\n[Black "?"]\n[Result "*"]\n[Orientation "${name}"]\n${own}\n${text} *\n`;
+}
+
+export interface Part extends Pick<Named, 'name' | 'color' | 'start' | 'about'> { /** Its games. */ text: string; /** It takes the place of the repertoire with that name instead of adding to it. */ replace: boolean }
+
+/** The named repertoires in a PGN file, each with its games. Empty for an ordinary file. */
+export function namedIn(text: string): Part[] {
+  if (!/^\s*\[Repertoire "/m.test(text)) return [];
+  const games: string[][] = [];
+  let headers = false;
+  for (const line of text.replace(/\r/g, '').split('\n')) {
+    const is = /^\s*\[\w+\s+".*"\]\s*$/.test(line);
+    if (is && !headers) games.push([]);
+    if (line.trim()) headers = is;
+    games.at(-1)?.push(line);
+  }
+  const parts = new Map<string, Part>();
+  for (const game of games.map((g) => g.join('\n'))) {
+    const tag = (name: string) => new RegExp(`^\\s*\\[${name}\\s+"(.*)"\\]\\s*$`, 'm').exec(game)?.[1].trim() ?? '';
+    const name = tag('Repertoire').slice(0, NAME_LENGTH);
+    if (!name) continue;
+    const color = /^black$/i.test(tag('Orientation')) ? 'b' : 'w';
+    const c = new Chess();
+    try { for (const san of tag('Start').replace(/\d+\.+/g, ' ').split(/\s+/).filter(Boolean)) c.move(san); } catch { /* start where it stops making sense */ }
+    const part = parts.get(color + name) ?? { name, color, start: c.history({ verbose: true }).map((m) => m.lan), about: tag('About').slice(0, ABOUT_LENGTH), text: '', replace: /^yes$/i.test(tag('Replace')) };
+    parts.set(color + name, { ...part, text: `${part.text}${game}\n` });
+  }
+  return [...parts.values()];
+}
+
+/** Puts `next` in the place of `old`. Moves in both keep their progress, and their note unless `next` has one. The others are marked as removed, so that reaches other devices too. */
+export function replaceCards(old: Cards, next: Cards, now = Date.now()): Cards {
+  const out = { ...next };
+  for (const [k, card] of Object.entries(old)) {
+    if (!card.move) out[k] ??= card;
+    else if (!next[k]?.move) removeAnswer(out, k, now);
+    else if (next[k].move === card.move) out[k] = next[k].note && next[k].note !== card.note ? { ...card, note: next[k].note, t: now } : card;
+  }
+  return out;
 }
 
 export interface Imported { added: number; /** Moves in the file that differ from an answer you already had. */ kept: { file: Move; yours: string }[]; /** Moves that could not be read. */ unreadable: number }
