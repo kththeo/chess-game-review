@@ -45,25 +45,60 @@ export const HOSTED = import.meta.env.VITE_HOSTED === '1';
 
 interface ArchivedGame { url: string; pgn?: string; rules: string }
 
-/** The official API can't look up a link, so look for the game among one player's games, newest first. */
-export async function findInArchives(id: string, user: string, ask: (path: string) => Promise<any> = api): Promise<string> {
-  const player = `player/${encodeURIComponent(user.toLowerCase())}/games/`;
-  const months: string[] | undefined = (await ask(`${player}archives`))?.archives;
-  if (!months) throw new Error(`chess.com has no player called “${user}”.`);
-  for (const month of months.slice(-24).reverse()) {
-    const games: ArchivedGame[] = (await ask(player + month.split('/').slice(-2).join('/')))?.games ?? [];
-    const game = games.find((g) => g.url.endsWith(`/${id}`) || g.pgn?.includes(`/${id}"]`));
-    if (game?.rules && game.rules !== 'chess') throw new Error(`Only standard chess is supported, not ${game.rules}.`);
-    if (game?.pgn) return game.pgn;
+/** The game can't be found without the username of someone who played it. */
+export class NeedsPlayer extends Error {}
+
+/**
+ * The official API can't look up a link, so look for the game among these players' games, newest month first.
+ * Also returns the player it was found with.
+ */
+export async function findInArchives(id: string, users: string[], ask: (path: string) => Promise<any> = api): Promise<{ pgn: string; user: string }> {
+  const months = new Map<string, string[]>();
+  const games = (user: string) => `player/${encodeURIComponent(user.toLowerCase())}/games/`;
+  let known = 0;
+  for (const user of users) {
+    const archives: string[] | undefined = (await ask(`${games(user)}archives`))?.archives;
+    if (!archives) continue;
+    known++;
+    for (const url of archives.slice(-24)) {
+      const month = url.split('/').slice(-2).join('/');
+      months.set(month, [...(months.get(month) ?? []), user]);
+    }
   }
-  throw new Error(`That game isn't among ${user}'s games from the last two years. Check that the username below played in it. A game that just ended can take a while to appear.`);
+  if (!known) throw new NeedsPlayer(`chess.com has no player called “${users.join('” or “')}”.`);
+  const passed = new Set<string>();
+  for (const month of [...months.keys()].sort().reverse()) {
+    for (const user of months.get(month)!) {
+      if (passed.has(user)) continue;
+      const list: ArchivedGame[] = (await ask(games(user) + month))?.games ?? [];
+      const game = list.find((g) => g.url.endsWith(`/${id}`) || g.pgn?.includes(`/${id}"]`));
+      if (game?.rules && game.rules !== 'chess') throw new Error(`Only standard chess is supported, not ${game.rules}.`);
+      if (game?.pgn) return { pgn: game.pgn, user };
+      // Live games are numbered in the order they start, so months before an older game can't have it.
+      if (/^\d+$/.test(id) && list.some((g) => Number(/\/live\/(\d+)$/.exec(g.url)?.[1] ?? Infinity) < Number(id))) passed.add(user);
+    }
+  }
+  throw new NeedsPlayer(`That game isn't among the games of ${users.join(', ')} from the last two years. Enter the username of someone who played in it below, then press “Find games”. A game that just ended can take a while to appear.`);
 }
 
-export async function fetchByLink({ kind, id }: { kind?: 'live' | 'daily'; id: string }): Promise<string> {
+/** Players whose games have been opened by link on the website, latest first, and the user. */
+function players(): string[] {
+  let saved: string[] = [];
+  try { saved = JSON.parse(localStorage.getItem('players') ?? '[]') as string[]; } catch { /* start again */ }
+  const user = localStorage.getItem('user');
+  const all = user ? [user, ...saved] : saved;
+  return all.filter((p, i) => all.findIndex((q) => q.toLowerCase() === p.toLowerCase()) === i).slice(0, 6);
+}
+
+/** `player` is someone who played in the game; without it the website tries the players it knows. */
+export async function fetchByLink({ kind, id }: { kind?: 'live' | 'daily'; id: string }, player?: string): Promise<string> {
   if (HOSTED) {
-    const user = localStorage.getItem('user');
-    if (!user) throw new Error('Enter the chess.com username of one of the players below, then press “Find games”. You only need to do this once.');
-    return findInArchives(id, user);
+    const users = player ? [player] : players();
+    if (!users.length) throw new NeedsPlayer('Enter the chess.com username of one of the players below, then press “Find games”. The website remembers it for their other games.');
+    const { pgn, user } = await findInArchives(id, users);
+    if (!localStorage.getItem('user')) localStorage.setItem('user', user);
+    localStorage.setItem('players', JSON.stringify([user, ...players().filter((p) => p.toLowerCase() !== user.toLowerCase())]));
+    return pgn;
   }
   for (const k of kind ? [kind] : (['live', 'daily'] as const)) {
     const r = await api(`game/${k}/${id}`);

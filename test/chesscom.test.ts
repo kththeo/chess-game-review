@@ -49,9 +49,30 @@ test('finds a linked game among a player\'s archived games', async () => {
     if (p.endsWith('archives')) return p.includes('ghost') ? undefined : { archives: ['https://x/2026/11', 'https://x/2026/12'] };
     return { games: p.endsWith('12') ? [{ url: 'https://www.chess.com/game/live/200', pgn: 'new', rules: 'chess' }] : [{ url: 'https://www.chess.com/game/live/100', pgn: `[Link "https://www.chess.com/game/live/${UUID}"]`, rules: 'chess' }] };
   };
-  expect(await findInArchives('200', 'Someone', ask)).toBe('new');
+  expect(await findInArchives('200', ['Someone'], ask)).toEqual({ pgn: 'new', user: 'Someone' });
   expect(asked).toEqual(['player/someone/games/archives', 'player/someone/games/2026/12']);
-  expect(await findInArchives(UUID, 'someone', ask)).toContain(UUID);
-  await expect(findInArchives('300', 'someone', ask)).rejects.toThrow(/isn't among/);
-  await expect(findInArchives('1', 'ghost', ask)).rejects.toThrow(/no player/);
+  expect((await findInArchives(UUID, ['someone'], ask)).pgn).toContain(UUID);
+  await expect(findInArchives('50', ['someone'], ask)).rejects.toThrow(/isn't among/);
+  await expect(findInArchives('1', ['ghost'], ask)).rejects.toThrow(/no player/);
+});
+
+test('looks through the games of every known player, no further back than needed', async () => {
+  const asked: string[] = [];
+  const live = (n: number) => ({ url: `https://www.chess.com/game/live/${n}`, pgn: `game ${n}`, rules: 'chess' });
+  const games: Record<string, Record<string, unknown[]>> = {
+    ann: { '2026/10': [live(10)], '2026/11': [live(20)], '2026/12': [live(40)] },
+    bob: { '2026/11': [live(25)], '2026/12': [live(45), { url: 'https://www.chess.com/game/daily/7', pgn: 'daily 7', rules: 'chess' }] },
+  };
+  const ask = async (p: string) => {
+    asked.push(p);
+    const [, user, month] = /^player\/(\w+)\/games\/(.*)$/.exec(p)!;
+    if (month === 'archives') return games[user] && { archives: Object.keys(games[user]).map((m) => `https://x/${m}`) };
+    return { games: games[user][month] };
+  };
+  expect(await findInArchives('25', ['ann', 'gone', 'bob'], ask)).toEqual({ pgn: 'game 25', user: 'bob' });
+  expect(await findInArchives('10', ['bob', 'ann'], ask)).toEqual({ pgn: 'game 10', user: 'ann' });
+  expect(await findInArchives('7', ['ann', 'bob'], ask)).toEqual({ pgn: 'daily 7', user: 'bob' });
+  asked.length = 0;
+  await expect(findInArchives('30', ['ann', 'bob'], ask)).rejects.toThrow(/games of ann, bob/);
+  expect(asked.filter((p) => p.endsWith('2026/10'))).toEqual([]);
 });

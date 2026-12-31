@@ -84,7 +84,7 @@ Changes are combined per position, the newest one winning, so several devices ca
 
 ## Website version
 
-Every push to `main` publishes the app to GitHub Pages (`.github/workflows/pages.yml`). Everything still runs in the visitor's browser. The site has no server, so a chess.com link also needs the username of one of the players, once; the game is then found through chess.com's official API.
+Every push to `main` publishes the app to GitHub Pages (`.github/workflows/pages.yml`). Everything still runs in the visitor's browser. The site has no server, so a chess.com link also needs the username of one of the players; the game is then found through chess.com's official API. The site remembers the last players and searches all their games, so it only asks again for a game none of them played.
 
 ## How chess.com games are fetched
 

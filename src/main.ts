@@ -6,7 +6,7 @@ import type { Key } from '@lichess-org/chessground/types';
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import { Chess, type Color } from 'chess.js';
 import { findSaved, savedReviews, saveReview } from './history';
-import { HOSTED, parseLink } from './chesscom';
+import { HOSTED, NeedsPlayer, parseLink } from './chesscom';
 import { ChessComGames, fromText, isLink, summarize, type GameSummary } from './import';
 import { accuracy, phases, type Phase } from './review/accuracy';
 import { browserTransport, EnginePool, loadNetwork } from './review/engine';
@@ -142,11 +142,14 @@ async function guarded(work: () => Promise<void>) {
   const err = $('.error');
   err.textContent = '';
   document.body.classList.add('busy');
-  try { await work(); } catch (e) { err.textContent = (e as Error).message; } finally { document.body.classList.remove('busy'); }
+  try { await work(); } catch (e) {
+    err.textContent = (e as Error).message;
+    if (e instanceof NeedsPlayer) $<HTMLInputElement>('#user')?.select();
+  } finally { document.body.classList.remove('busy'); }
 }
 
-const loadText = (text: string) => guarded(async () => {
-  const games = await fromText(text);
+const loadText = (text: string, player?: string) => guarded(async () => {
+  const games = await fromText(text, player);
   if (games.length === 1) return open(games[0]);
   source = undefined;
   found = games;
@@ -549,10 +552,10 @@ document.addEventListener('submit', (e) => {
   if ((e.target as Element).id !== 'user-form') return;
   const user = $<HTMLInputElement>('#user').value.trim();
   if (!user) return;
-  localStorage.setItem('user', user);
-  // On the website a chess.com link waits for the username; now it can be opened.
+  // On the website a chess.com link waits for the username of a player, who need not be the user.
   const pending = $<HTMLTextAreaElement>('#pgn').value;
-  if (HOSTED && parseLink(pending)) return void loadText(pending);
+  if (HOSTED && parseLink(pending)) return void loadText(pending, user);
+  localStorage.setItem('user', user);
   source = new ChessComGames(user);
   found = [];
   renderFound();

@@ -18,13 +18,13 @@ export function summarize(pgn: string, detail?: string): GameSummary {
 
 export const isLink = (text: string) => /^(https?:\/\/)?([\w-]+\.)?(chess\.com|lichess\.org)\/\S+$/i.test(text.trim());
 
-/** Accepts a chess.com or Lichess game link, one or more PGNs, or FENs with one on each line. */
-export async function fromText(text: string): Promise<GameSummary[]> {
+/** Accepts a chess.com or Lichess game link, one or more PGNs, or FENs with one on each line. `player` helps the website find a chess.com link. */
+export async function fromText(text: string, player?: string): Promise<GameSummary[]> {
   const t = text.trim();
   if (!t) throw new Error('Paste a game link, a PGN or a FEN first.');
   if (isFen(t)) return t.split(/\s*\n\s*/).map((fen) => summarize(fenPgn(fen), fen));
   const chesscom = parseLink(t);
-  if (chesscom) return [summarize(await fetchByLink(chesscom))];
+  if (chesscom) return [summarize(await fetchByLink(chesscom, player))];
   const lichess = /^(?:https?:\/\/)?lichess\.org\/(?:game\/)?(\w{8})(?:\w{4})?(?:[/?#].*)?$/.exec(t);
   if (lichess) {
     const r = await get(`https://lichess.org/game/export/${lichess[1]}?clocks=true&evals=false&literate=false`, 'Lichess');
